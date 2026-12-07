@@ -60,7 +60,7 @@ KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.10.0",
+    "1.10.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""

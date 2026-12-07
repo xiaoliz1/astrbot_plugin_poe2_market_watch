@@ -57,16 +57,17 @@
   .top-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
     background: #1d2334; border: 1px solid var(--border); color: var(--text);
+    white-space: nowrap;
   }
   .pill.gold { background: rgba(200,155,60,0.14); border-color: rgba(200,155,60,0.45); color: var(--gold-bright); }
   .pill.green { background: rgba(61,220,151,0.12); border-color: rgba(61,220,151,0.4); color: var(--green); }
   .pill.red { background: rgba(255,107,107,0.12); border-color: rgba(255,107,107,0.4); color: var(--red); }
   .pill.blue { background: rgba(122,162,255,0.12); border-color: rgba(122,162,255,0.4); color: var(--blue); }
 
-  .container { max-width: 1320px; margin: 0 auto; padding: 18px 22px 56px; }
+  .container { max-width: 1680px; width: 100%; margin: 0 auto; padding: 18px 22px 56px; }
 
   .banner-warn {
     background: rgba(255, 107, 107, 0.1);
@@ -162,16 +163,50 @@
     background: rgba(145, 70, 255, 0.18);
     border: 1px solid rgba(167, 139, 250, 0.45);
     color: #c4b5fd; font-size: 11px; font-weight: 600;
-    text-decoration: none; vertical-align: middle;
+    text-decoration: none; vertical-align: middle; white-space: nowrap;
     transition: all 0.15s;
   }
   .twitch-link:hover {
     background: rgba(145, 70, 255, 0.34);
     color: #ede9fe;
   }
+  .seller-name-row {
+    display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+    font-weight: 700; white-space: nowrap;
+  }
+  .seller-acc-row {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--muted); white-space: nowrap; margin-top: 2px;
+  }
+  .seller-acc-text {
+    overflow: hidden; text-overflow: ellipsis; max-width: 185px;
+  }
+  .seller-trade-link {
+    flex-shrink: 0; white-space: nowrap;
+  }
   .specialty-cell {
-    max-width: 260px; min-width: 150px;
     font-size: 12.5px; line-height: 1.45; color: #cbd5e1;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; word-break: break-word;
+  }
+  .stack-cell {
+    display: flex; flex-direction: column; gap: 5px; align-items: flex-start;
+  }
+  .targets-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+  .targets-table th { white-space: nowrap; }
+  .targets-table td, .targets-table th { padding: 10px 10px; }
+  .targets-table .col-chk { width: 38px; text-align: center; }
+  .targets-table .col-seller { width: 20%; min-width: 220px; }
+  .targets-table .col-spec { width: 23%; min-width: 200px; }
+  .targets-table .col-owner { width: 15%; min-width: 155px; }
+  .targets-table .col-group-status { width: 10%; min-width: 104px; }
+  .targets-table .col-thresh { width: 8%; min-width: 88px; white-space: nowrap; }
+  .targets-table .col-cache { width: 10%; min-width: 112px; white-space: nowrap; }
+  .targets-table .col-ops { width: 214px; }
+  .targets-table .actions { flex-wrap: nowrap; gap: 5px; }
+  .targets-table .btn.sm { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+  @media (max-width: 1200px) {
+    .targets-table { table-layout: auto; min-width: 1120px; }
   }
   .batch-bar {
     display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -1153,26 +1188,32 @@ function renderTargetRowHtml(t) {
   const checkedAttr = selectedTargetKeys.has(t.key) ? 'checked' : '';
   const twitchHtml = channelLinkHtml(t.twitch_url);
   const specialtyHtml = t.specialty
-    ? `<div class="specialty-cell">${esc(t.specialty)}</div>`
+    ? `<div class="specialty-cell" title="${esc(t.specialty)}">${esc(t.specialty)}</div>`
     : '<div class="specialty-cell" style="color:var(--muted)">—</div>';
   return `
     <tr>
-      <td style="width:34px;text-align:center"><input type="checkbox" class="chk" data-key="${esc(t.key)}" ${checkedAttr} onchange="toggleTargetSelect(this.dataset.key, this.checked)"></td>
-      <td>
-        <div style="font-weight:700">${esc(t.alias || t.account)}${twitchHtml}</div>
-        <div style="font-size:12px;color:var(--muted)">${esc(t.account)} ${t.trade_url ? `<a href="${esc(t.trade_url)}" target="_blank" rel="noopener noreferrer">市集↗</a>` : ''}</div>
+      <td class="col-chk"><input type="checkbox" class="chk" data-key="${esc(t.key)}" ${checkedAttr} onchange="toggleTargetSelect(this.dataset.key, this.checked)"></td>
+      <td class="col-seller">
+        <div class="seller-name-row"><span>${esc(t.alias || t.account)}</span>${twitchHtml}</div>
+        <div class="seller-acc-row"><span class="seller-acc-text" title="${esc(t.account)}">${esc(t.account)}</span>${t.trade_url ? `<a class="seller-trade-link" href="${esc(t.trade_url)}" target="_blank" rel="noopener noreferrer">市集↗</a>` : ''}</div>
         ${errHtml}
       </td>
-      <td>${specialtyHtml}</td>
-      <td>${ownerPill}${subsHtml}</td>
-      <td><span class="pill">${esc(t.group)}</span></td>
-      <td>${statusPill}</td>
-      <td>${esc(thresh)}</td>
-      <td>缓存 ${t.recent_count} / 已推 ${t.total_notified}</td>
-      <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(t.last_checked_at))}</td>
-      <td>
+      <td class="col-spec">${specialtyHtml}</td>
+      <td class="col-owner">${ownerPill}${subsHtml}</td>
+      <td class="col-group-status">
+        <div class="stack-cell">
+          <span class="pill">${esc(t.group)}</span>
+          ${statusPill}
+        </div>
+      </td>
+      <td class="col-thresh">${esc(thresh)}</td>
+      <td class="col-cache">
+        <div>缓存 ${t.recent_count} / 已推 ${t.total_notified}</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(fmtTime(t.last_checked_at))}</div>
+      </td>
+      <td class="col-ops">
         <div class="actions">
-          <button class="btn sm" data-key="${esc(t.key)}" onclick="checkTargetNow(this.dataset.key, this)">立即拉取</button>
+          <button class="btn sm" data-key="${esc(t.key)}" onclick="checkTargetNow(this.dataset.key, this)">拉取</button>
           <button class="btn sm" data-key="${esc(t.key)}" onclick="openTargetModal(this.dataset.key)">编辑</button>
           <button class="btn sm" data-key="${esc(t.key)}" onclick="toggleTargetEnabled(this.dataset.key, ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
           <button class="btn sm danger" data-key="${esc(t.key)}" onclick="deleteTarget(this.dataset.key)">删除</button>
@@ -1296,19 +1337,17 @@ function renderTargets() {
         </div>
       </div>
       <div class="table-wrap">
-        <table>
+        <table class="targets-table">
           <thead>
             <tr>
-              <th style="width:34px;text-align:center"><input type="checkbox" class="chk" title="全选本分类" data-keys="${secKeysAttr}" ${allChecked ? 'checked' : ''} onchange="toggleSectionSelect(this.dataset.keys, this.checked)"></th>
-              <th>主播 / 账号 / 直播间</th>
-              <th>特点 / 主攻方向</th>
-              <th>归属 / 订阅者</th>
-              <th>分组</th>
-              <th>状态</th>
-              <th>单人门槛</th>
-              <th>在售缓存 / 累计推</th>
-              <th>最近检查</th>
-              <th>操作</th>
+              <th class="col-chk"><input type="checkbox" class="chk" title="全选本分类" data-keys="${secKeysAttr}" ${allChecked ? 'checked' : ''} onchange="toggleSectionSelect(this.dataset.keys, this.checked)"></th>
+              <th class="col-seller">主播 / 账号</th>
+              <th class="col-spec">特点 / 主攻方向</th>
+              <th class="col-owner">归属 / 订阅</th>
+              <th class="col-group-status">分组 / 状态</th>
+              <th class="col-thresh">单人门槛</th>
+              <th class="col-cache">缓存 / 检查</th>
+              <th class="col-ops">操作</th>
             </tr>
           </thead>
           <tbody>${sec.items.map(renderTargetRowHtml).join('')}</tbody>
