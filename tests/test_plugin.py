@@ -63,12 +63,20 @@ def _install_optional_stubs() -> None:
                 self.text = text
 
         class Image:
-            def __init__(self, url: str) -> None:
-                self.url = url
+            def __init__(self, source: Any) -> None:
+                self.source = source
 
             @classmethod
             def fromURL(cls, url: str) -> "Image":
                 return cls(url)
+
+            @classmethod
+            def fromBytes(cls, data: bytes) -> "Image":
+                return cls(data)
+
+            @classmethod
+            def fromBase64(cls, b64: str) -> "Image":
+                return cls(b64)
 
         class MessageChain:
             def __init__(self, chain: list[Any]) -> None:
@@ -93,6 +101,9 @@ def _install_optional_stubs() -> None:
 
             def plain_result(self, text: str) -> str:
                 return text
+
+            def chain_result(self, chain: list[Any]) -> MessageChain:
+                return MessageChain(chain)
 
         class _Filter:
             @staticmethod
@@ -150,6 +161,9 @@ from astrbot.api import AstrBotConfig  # noqa: E402
 from astrbot.api.event import AstrMessageEvent  # noqa: E402
 from astrbot.api.star import Context  # noqa: E402
 
+from astrbot_plugin_poe2_market_watch.card_renderer import (  # noqa: E402
+    render_market_card_png,
+)
 from astrbot_plugin_poe2_market_watch.formatter import (  # noqa: E402
     format_listing_notification,
     format_target_list,
@@ -310,6 +324,17 @@ class LocalizationAndModelsTests(unittest.TestCase):
             {"name": "Glyph Span", "typeLine": "Drakeskin Boots", "baseType": "Drakeskin Boots"}
         )
         self.assertEqual(rare, "龙皮长靴")
+
+        # Waystone & Uncut Gem patterns
+        waystone = localize_item_display_name(
+            {"name": "", "typeLine": "Waystone (Tier 6)", "baseType": "Waystone (Tier 6)"}
+        )
+        self.assertEqual(waystone, "引路石 (T6)")
+
+        uncut = localize_item_display_name(
+            {"name": "", "typeLine": "Uncut Skill Gem (Level 18)", "baseType": "Uncut Skill Gem (Level 18)"}
+        )
+        self.assertEqual(uncut, "未切割技能宝石 (Lv.18)")
 
         # Unmapped item -> preserve English fallback
         unknown = localize_item_display_name(
@@ -503,10 +528,12 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        sent_messages: list[tuple[str, str, list[str]]] = []
+        sent_messages: list[tuple[str, str, list[str], bytes | None]] = []
 
-        async def fake_send(umo: str, text: str, images: list[str]) -> bool:
-            sent_messages.append((umo, text, images))
+        async def fake_send(
+            umo: str, text: str, images: list[str], card_png: bytes | None = None
+        ) -> bool:
+            sent_messages.append((umo, text, images, card_png))
             return True
 
         async def fake_persist() -> bool:
@@ -518,6 +545,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             "max_mods_per_item": 4,
             "max_details_per_notice": 4,
             "send_item_images": True,
+            "card_image_enabled": False,
         }
         engine = MarketMonitorEngine(
             client=client,  # type: ignore[arg-type]
@@ -542,13 +570,14 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         )
         await engine.poll_target(target.key)
 
-        by_umo = {umo: (text, imgs) for umo, text, imgs in sent_messages}
+        by_umo = {umo: (text, imgs, png) for umo, text, imgs, png in sent_messages}
         # Group 111 (no price filter) receives BOTH items.
         self.assertIn("qq:GroupMessage:111", by_umo)
         self.assertIn("新上架 2 件物品", by_umo["qq:GroupMessage:111"][0])
         self.assertIn("猎首", by_umo["qq:GroupMessage:111"][0])
         self.assertIn("市集直达：https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/q_fub2", by_umo["qq:GroupMessage:111"][0])
         self.assertEqual(len(by_umo["qq:GroupMessage:111"][1]), 2)
+        self.assertIsNone(by_umo["qq:GroupMessage:111"][2])
 
         # Group 222 (>= 1 divine) receives ONLY Headhunter (80d), NOT 20e boots!
         self.assertIn("qq:GroupMessage:222", by_umo)
@@ -564,6 +593,70 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         await engine.poll_target(target.key)
         self.assertEqual(len(sent_messages), 0)
 
+    async def test_card_image_rendering_and_push(self) -> None:
+        client = FakeTradeClient()
+        item1 = _sample_fetch_entry(
+            "card_1",
+            name="Headhunter",
+            type_line="Heavy Belt",
+            rarity="Unique",
+            amount=80,
+            currency="divine",
+        )
+        client.fetch_db = {"card_1": item1}
+        client.search_results["fubgun#1234"] = ("q_card", [])
+
+        target = WatchTarget(account="Fubgun#1234", alias="Fubgun", group="热门主播")
+        targets = {target.key: target}
+        subs = {"qq:GroupMessage:111": ChatSubscription(umo="qq:GroupMessage:111")}
+        delivered: list[tuple[str, str, bytes | None]] = []
+
+        async def fake_send(
+            umo: str, text: str, _images: list[str], card_png: bytes | None = None
+        ) -> bool:
+            delivered.append((umo, text, card_png))
+            return True
+
+        async def fake_persist() -> bool:
+            return True
+
+        cfg = {
+            "monitor_enabled": True,
+            "card_image_enabled": True,
+            "show_item_mods": True,
+            "max_mods_per_item": 4,
+        }
+        engine = MarketMonitorEngine(
+            client=client,  # type: ignore[arg-type]
+            get_config=lambda k, d=None: cfg.get(k, d),
+            send_notice=fake_send,
+            persist_state=fake_persist,
+            state_lock=asyncio.Lock(),
+            targets=targets,
+            subscriptions=subs,
+        )
+        await engine.poll_target(target.key)
+        client.search_results["fubgun#1234"] = ("q_card2", ["card_1"])
+        await engine.poll_target(target.key)
+
+        self.assertEqual(len(delivered), 1)
+        _umo, caption, png_bytes = delivered[0]
+        self.assertIn("市集直达", caption)
+        assert png_bytes is not None
+        self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # Also directly verify render_market_card_png helper
+        direct_png = render_market_card_png(
+            title="Fubgun (Fubgun#1234)",
+            subtitle="赛季：Forbidden Rites · 新上架 1 件",
+            group_name="热门主播",
+            mode_badge="实时推送",
+            listings=target.recent_listings,
+            hidden_count=2,
+        )
+        assert direct_png is not None
+        self.assertTrue(direct_png.startswith(b"\x89PNG\r\n\x1a\n"))
+
     async def test_live_websocket_dedup_and_401_fallback(self) -> None:
         client = FakeTradeClient()
         live_item = _sample_fetch_entry("live_99", amount=15, currency="divine")
@@ -577,14 +670,20 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         subs = {"qq:GroupMessage:111": ChatSubscription(umo="qq:GroupMessage:111")}
         sent: list[str] = []
 
-        async def fake_send(umo: str, text: str, _images: list[str]) -> bool:
+        async def fake_send(
+            umo: str, text: str, _images: list[str], _card_png: bytes | None = None
+        ) -> bool:
             sent.append(text)
             return True
 
         async def fake_persist() -> bool:
             return True
 
-        cfg = {"monitor_enabled": True, "poe2_session_id": "secret_sess_123"}
+        cfg = {
+            "monitor_enabled": True,
+            "poe2_session_id": "secret_sess_123",
+            "card_image_enabled": False,
+        }
         engine = MarketMonitorEngine(
             client=client,  # type: ignore[arg-type]
             get_config=lambda k, d=None: cfg.get(k, d),

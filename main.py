@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import logging
 from typing import Any
@@ -12,6 +13,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context, Star, register
 
+from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import (
     format_recent_listings,
     format_status_panel,
@@ -31,7 +33,7 @@ from .models import (
     parse_target_line,
 )
 from .monitor import MarketMonitorEngine
-from .poe2_client import Poe2TradeClient, TradeApiError
+from .poe2_client import Poe2TradeClient, TradeApiError, build_trade_search_url
 from .rate_limiter import TradeRateLimiter
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch")
@@ -44,7 +46,7 @@ KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.1.0",
+    "1.2.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -164,24 +166,114 @@ class Poe2MarketWatchPlugin(Star):
             return False
         return True
 
+    @staticmethod
+    def _png_to_image_component(png_bytes: bytes) -> Any:
+        from_bytes = getattr(Image, "fromBytes", None)
+        if callable(from_bytes):
+            return from_bytes(png_bytes)
+        from_b64 = getattr(Image, "fromBase64", None)
+        if callable(from_b64):
+            return from_b64(base64.b64encode(png_bytes).decode("ascii"))
+        raise RuntimeError("AstrBot Image component supports neither fromBytes nor fromBase64")
+
+    def _card_image_enabled(self) -> bool:
+        val = self._get_config("card_image_enabled", True)
+        if isinstance(val, str):
+            return val.strip().casefold() in {"1", "true", "yes", "on", "是"}
+        return bool(val)
+
+    async def _render_target_card(
+        self,
+        target: WatchTarget,
+        listings: list[dict[str, Any]],
+        *,
+        limit: int,
+        mode_badge: str,
+        subtitle: str,
+    ) -> tuple[bytes | None, str]:
+        if not listings or not self._card_image_enabled():
+            return None, ""
+        visible = listings[: max(1, limit)]
+        hidden = max(0, len(listings) - len(visible))
+        trade_url = build_trade_search_url(
+            str(visible[0].get("league") or target.league_name or ""),
+            str(visible[0].get("query_id") or target.last_query_id or ""),
+        )
+        font_path = str(self._get_config("card_font_path", "") or "").strip()
+        proxy_url = str(self._get_config("proxy_url", "") or "").strip()
+        resolved_font = await ensure_cjk_font_available(
+            custom_path=font_path, proxy_url=proxy_url
+        )
+        if not resolved_font:
+            return None, trade_url
+
+        icons_by_url: dict[str, bytes] = {}
+        icon_urls = [str(item["icon"]) for item in visible if item.get("icon")]
+        if icon_urls:
+            try:
+                icons_by_url = await self._client.download_icons(icon_urls)
+            except Exception:
+                icons_by_url = {}
+
+        show_mods = bool(self._get_config("show_item_mods", True))
+        try:
+            max_mods = max(0, min(12, int(self._get_config("max_mods_per_item", 4) or 4)))
+        except (TypeError, ValueError):
+            max_mods = 4
+
+        try:
+            png_bytes = await asyncio.to_thread(
+                render_market_card_png,
+                title=target.display_name,
+                subtitle=subtitle,
+                group_name=target.group,
+                mode_badge=mode_badge,
+                listings=visible,
+                icons_by_url=icons_by_url,
+                show_mods=show_mods,
+                max_mods=max_mods,
+                hidden_count=hidden,
+                font_path=resolved_font,
+            )
+        except Exception:
+            LOGGER.exception("渲染市集查询卡片失败，自动回退纯文字。")
+            return None, trade_url
+        return png_bytes, trade_url
+
     async def _send_notice_to_chat(
-        self, umo: str, text: str, image_urls: list[str]
+        self,
+        umo: str,
+        text: str,
+        image_urls: list[str],
+        card_png: bytes | None = None,
     ) -> bool:
-        """Send text + optional item icons to QQ via AstrBot, falling back to text."""
-        text_components: list[Any] = [Plain(text)]
-        components = list(text_components)
-        for url in image_urls:
-            if url.startswith(("https://", "http://")):
-                components.append(Image.fromURL(url))
+        """Send rendered card PNG or text + optional item icons to QQ via AstrBot."""
+        text_components: list[Any] = [Plain(text)] if text else []
+        components: list[Any] = []
+        if card_png:
+            try:
+                components.append(self._png_to_image_component(card_png))
+                if text:
+                    components.append(Plain(f"\n{text}"))
+            except Exception:
+                LOGGER.exception("构造卡片图片组件失败，回退文字发送。")
+                components = list(text_components)
+        else:
+            components = list(text_components)
+            for url in image_urls:
+                if url.startswith(("https://", "http://")):
+                    components.append(Image.fromURL(url))
+        if not components:
+            return False
         try:
             sent = await self.context.send_message(umo, MessageChain(components))
-            if not sent and len(components) > 1:
+            if not sent and text_components and len(components) > len(text_components):
                 sent = await self.context.send_message(
                     umo, MessageChain(text_components)
                 )
             return bool(sent)
         except Exception:
-            if len(components) > 1:
+            if text_components and len(components) > len(text_components):
                 try:
                     sent = await self.context.send_message(
                         umo, MessageChain(text_components)
@@ -698,15 +790,39 @@ class Poe2MarketWatchPlugin(Star):
                 return
             snapshot = copy.deepcopy(target)
 
+        if snapshot.recent_listings:
+            league = str(
+                snapshot.recent_listings[0].get("league") or snapshot.league_name or ""
+            )
+            shown_n = min(limit, len(snapshot.recent_listings))
+            subtitle = (
+                f"赛季：{league}  ·  最近上架（展示 {shown_n}/{len(snapshot.recent_listings)} 件）"
+                if league
+                else f"最近上架（展示 {shown_n}/{len(snapshot.recent_listings)} 件）"
+            )
+            png_bytes, trade_url = await self._render_target_card(
+                snapshot,
+                snapshot.recent_listings,
+                limit=limit,
+                mode_badge="最近上架",
+                subtitle=subtitle,
+            )
+            if png_bytes:
+                chain: list[Any] = [self._png_to_image_component(png_bytes)]
+                if trade_url:
+                    chain.append(Plain(f"\n🔗 市集直达：{trade_url}"))
+                yield event.chain_result(chain)
+                return
+
         show_mods = bool(self._get_config("show_item_mods", True))
-        max_mods = int(self._get_config("max_mods_per_item", 3) or 3)
+        max_mods = int(self._get_config("max_mods_per_item", 4) or 4)
         yield event.plain_result(
             format_recent_listings(
                 snapshot,
                 snapshot.recent_listings,
                 limit=limit,
                 show_mods=show_mods,
-                max_mods=min(max_mods, 3),
+                max_mods=max_mods,
             )
         )
 
@@ -749,6 +865,22 @@ class Poe2MarketWatchPlugin(Star):
         if not query_id and not updated.recent_listings:
             yield event.plain_result(f"✅ 已检查 {display}（赛季：{ctx.league}），当前市集暂无在售物品。")
             return
+        if updated.recent_listings:
+            shown_n = min(5, len(updated.recent_listings))
+            subtitle = f"赛季：{ctx.league}  ·  手动刷新（展示 {shown_n}/{len(updated.recent_listings)} 件）"
+            png_bytes, trade_url = await self._render_target_card(
+                updated,
+                updated.recent_listings,
+                limit=5,
+                mode_badge="实时刷新",
+                subtitle=subtitle,
+            )
+            if png_bytes:
+                chain: list[Any] = [self._png_to_image_component(png_bytes)]
+                if trade_url:
+                    chain.append(Plain(f"\n🔗 市集直达：{trade_url}"))
+                yield event.chain_result(chain)
+                return
         yield event.plain_result(
             f"✅ 已完成手动检查（赛季：{ctx.league}）\n"
             + format_recent_listings(
@@ -756,7 +888,7 @@ class Poe2MarketWatchPlugin(Star):
                 updated.recent_listings,
                 limit=5,
                 show_mods=show_mods,
-                max_mods=3,
+                max_mods=4,
             )
         )
 

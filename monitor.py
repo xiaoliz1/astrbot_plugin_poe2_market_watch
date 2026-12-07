@@ -9,6 +9,7 @@ import logging
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
+from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import format_listing_notification
 from .localization import ExchangeRates
 from .models import (
@@ -25,11 +26,12 @@ from .poe2_client import (
     RateLimitHitError,
     SessionAuthError,
     TradeApiError,
+    build_trade_search_url,
 )
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
 
-SendNoticeCallback = Callable[[str, str, list[str]], Awaitable[bool]]
+SendNoticeCallback = Callable[[str, str, list[str], bytes | None], Awaitable[bool]]
 PersistStateCallback = Callable[[], Awaitable[bool]]
 ConfigGetter = Callable[[str, Any], Any]
 
@@ -695,6 +697,30 @@ class MarketMonitorEngine:
         max_details = self._int_cfg("max_details_per_notice", 4, 1, 10)
         show_mods = self._bool_cfg("show_item_mods", True)
         send_images = self._bool_cfg("send_item_images", True)
+        card_enabled = self._bool_cfg("card_image_enabled", True)
+        font_path = self._str_cfg("card_font_path", "")
+        proxy_url = self._str_cfg("proxy_url", "")
+
+        icons_by_url: dict[str, bytes] = {}
+        resolved_font = ""
+        if card_enabled:
+            resolved_font = (
+                await ensure_cjk_font_available(
+                    custom_path=font_path, proxy_url=proxy_url
+                )
+                or ""
+            )
+            icon_urls_all = [
+                str(item["icon"])
+                for item in target_filtered[:max_details]
+                if item.get("icon")
+            ]
+            download_icons = getattr(self.client, "download_icons", None)
+            if resolved_font and icon_urls_all and callable(download_icons):
+                try:
+                    icons_by_url = await download_icons(icon_urls_all)
+                except Exception:
+                    icons_by_url = {}
 
         delivered_any = False
         for sub in subs_snapshot:
@@ -711,7 +737,10 @@ class MarketMonitorEngine:
             ]
             if not chat_items:
                 continue
-            text = format_listing_notification(
+
+            visible_items = chat_items[:max_details]
+            hidden_count = max(0, len(chat_items) - len(visible_items))
+            fallback_text = format_listing_notification(
                 target_snapshot,
                 chat_items,
                 source_mode=source_mode,
@@ -719,17 +748,51 @@ class MarketMonitorEngine:
                 show_mods=show_mods,
                 max_mods=max_mods,
             )
-            image_urls = (
-                [
-                    str(item["icon"])
-                    for item in chat_items[:max_details]
-                    if item.get("icon")
-                ]
-                if send_images
-                else []
-            )
+
+            card_png: bytes | None = None
+            if card_enabled and resolved_font:
+                mode_label = "实时推送" if source_mode == "live" else "自动轮询"
+                subtitle = f"赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
+                try:
+                    card_png = await asyncio.to_thread(
+                        render_market_card_png,
+                        title=target_snapshot.display_name,
+                        subtitle=subtitle,
+                        group_name=target_snapshot.group,
+                        mode_badge=mode_label,
+                        listings=visible_items,
+                        icons_by_url=icons_by_url,
+                        show_mods=show_mods,
+                        max_mods=max_mods,
+                        hidden_count=hidden_count,
+                        font_path=resolved_font,
+                    )
+                except Exception:
+                    LOGGER.exception("渲染市集卡片图片失败，自动回退纯文字。")
+                    card_png = None
+
+            if card_png:
+                trade_url = build_trade_search_url(
+                    str(visible_items[0].get("league") or league),
+                    str(visible_items[0].get("query_id") or target_snapshot.last_query_id),
+                )
+                caption = f"🔗 市集直达：{trade_url}" if trade_url else ""
+                send_text = caption or fallback_text
+                image_urls: list[str] = []
+            else:
+                send_text = fallback_text
+                image_urls = (
+                    [
+                        str(item["icon"])
+                        for item in visible_items
+                        if item.get("icon")
+                    ]
+                    if send_images
+                    else []
+                )
+
             try:
-                ok = await self._send_notice(sub.umo, text, image_urls)
+                ok = await self._send_notice(sub.umo, send_text, image_urls, card_png)
                 if ok:
                     delivered_any = True
             except Exception:

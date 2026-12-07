@@ -118,6 +118,7 @@ class Poe2TradeClient:
         self._league_cache: LeagueContext | None = None
         self._league_cache_expires = 0.0
         self._cn_stats_expires = 0.0
+        self._icon_cache: dict[str, bytes] = {}
         self.last_league_error: str | None = None
 
     def update_network_config(self, user_agent: str, proxy_url: str) -> None:
@@ -186,6 +187,54 @@ class Poe2TradeClient:
             raise
         except Exception as exc:
             LOGGER.debug("在线刷新简体词缀模板失败（继续使用内置词表）：%s", str(exc)[:120])
+
+    async def download_icons(self, urls: list[str]) -> dict[str, bytes]:
+        """Download item icons concurrently with a small in-memory cache."""
+        unique_urls = list(
+            dict.fromkeys(
+                u.strip() for u in urls if isinstance(u, str) and u.startswith(("https://", "http://"))
+            )
+        )
+        if not unique_urls:
+            return {}
+        result: dict[str, bytes] = {}
+        to_fetch: list[str] = []
+        for url in unique_urls:
+            cached = self._icon_cache.get(url)
+            if cached is not None:
+                result[url] = cached
+            else:
+                to_fetch.append(url)
+        if not to_fetch:
+            return result
+
+        session = await self._ensure_session()
+        timeout = aiohttp.ClientTimeout(total=10)
+        headers = {"User-Agent": self._user_agent}
+
+        async def _fetch_one(url: str) -> tuple[str, bytes | None]:
+            try:
+                async with session.get(
+                    url, headers=headers, timeout=timeout, **self._proxy_kwargs()
+                ) as resp:
+                    if resp.status != 200:
+                        return url, None
+                    data = await resp.content.read(512_000)
+                    return (url, data) if data else (url, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return url, None
+
+        fetched = await asyncio.gather(*(_fetch_one(u) for u in to_fetch))
+        for url, data in fetched:
+            if data:
+                if len(self._icon_cache) >= 256:
+                    # Evict oldest entry
+                    self._icon_cache.pop(next(iter(self._icon_cache)))
+                self._icon_cache[url] = data
+                result[url] = data
+        return result
 
     async def resolve_league_context(
         self, league_override: str = "", force_refresh: bool = False

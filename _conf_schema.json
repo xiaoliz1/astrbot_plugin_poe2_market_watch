@@ -65,9 +65,22 @@
     "description": "每件物品最多展示几条词缀（0-12）",
     "default": 4
   },
+  "card_image_enabled": {
+    "type": "bool",
+    "description": "以 PoE2 暗黑卡片图片发送上架通知与查询结果",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "开启后自动渲染含物品图标、稀有度边框、价格徽章与彩色词缀的 PNG 卡片图；关闭或无可用字体时自动回退纯文字。"
+  },
+  "card_font_path": {
+    "type": "string",
+    "description": "可选自定义中文字体文件路径（.ttf/.otf/.ttc）",
+    "default": "",
+    "hint": "留空自动检测系统字体（微软雅黑/思源黑体/文泉驿等）；精简 Linux Docker 无字体时会自动下载 NotoSansSC。"
+  },
   "send_item_images": {
     "type": "bool",
-    "description": "通知附带物品图标（发送失败自动回退纯文字）",
+    "description": "纯文字模式下是否附带物品图标",
     "default": true
   },
   "admin_only_manage": {

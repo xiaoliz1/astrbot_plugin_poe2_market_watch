@@ -216,6 +216,11 @@ _PRICE_INPUT_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z\u4e00-\u9fff]+)?\s*$"
 )
 _MOD_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_WAYSTONE_RE = re.compile(r"^Waystone\s*\(Tier\s*(\d+)\)$", re.IGNORECASE)
+_UNCUT_GEM_RE = re.compile(
+    r"^Uncut\s+(Skill|Support|Spirit)\s+Gem\s*\(Level\s*(\d+)\)$", re.IGNORECASE
+)
+_UNCUT_GEM_ZH = {"skill": "技能", "support": "辅助", "spirit": "精魂"}
 
 
 def normalize_key(text: str) -> str:
@@ -302,6 +307,14 @@ def _lookup_item_zh(
     text = str(raw or "").strip()
     if not text:
         return ""
+    m_way = _WAYSTONE_RE.match(text)
+    if m_way:
+        return f"引路石 (T{m_way.group(1)})"
+    m_gem = _UNCUT_GEM_RE.match(text)
+    if m_gem:
+        kind = _UNCUT_GEM_ZH.get(m_gem.group(1).casefold(), m_gem.group(1))
+        return f"未切割{kind}宝石 (Lv.{m_gem.group(2)})"
+
     key = normalize_key(text)
     direct = lookup.get(key) or CURRENCY_ZH_MAP.get(key)
     if direct:
