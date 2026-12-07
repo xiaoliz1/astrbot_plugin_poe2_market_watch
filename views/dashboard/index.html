@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PoE2 市集监控</title>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
 <style>
   :root {
     --bg: #0b0d13;
@@ -515,8 +516,10 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const astrBridge = window.AstrBotPluginView || window.AstrBotPluginPage || null;
-const isEmbedded = Boolean(astrBridge && typeof astrBridge.apiGet === 'function');
+function getAstrBridge() {
+  const b = window.AstrBotPluginView || window.AstrBotPluginPage || null;
+  return (b && typeof b.apiGet === 'function') ? b : null;
+}
 
 let stateOverview = null;
 let stateTargets = [];
@@ -536,8 +539,9 @@ function showToast(msg) {
 
 async function apiGet(endpoint, params = {}) {
   const cleanEndpoint = endpoint.replace(/^\/+/, '');
-  if (isEmbedded) {
-    return await astrBridge.apiGet(cleanEndpoint, params);
+  const bridge = getAstrBridge();
+  if (bridge) {
+    return await bridge.apiGet(cleanEndpoint, params);
   }
   const qs = new URLSearchParams();
   Object.entries(params || {}).forEach(([k, v]) => {
@@ -558,8 +562,9 @@ async function apiGet(endpoint, params = {}) {
 
 async function apiPost(endpoint, payload = {}) {
   const cleanEndpoint = endpoint.replace(/^\/+/, '');
-  if (isEmbedded) {
-    return await astrBridge.apiPost(cleanEndpoint, payload);
+  const bridge = getAstrBridge();
+  if (bridge) {
+    return await bridge.apiPost(cleanEndpoint, payload);
   }
   const res = await fetch('/api/' + cleanEndpoint, {
     method: 'POST',
@@ -589,9 +594,16 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
 async function checkAuthAndBoot() {
-  if (isEmbedded) {
+  // Wait briefly if running inside an iframe while bridge-sdk.js finishes initializing.
+  if (!getAstrBridge() && window.parent !== window) {
+    for (let i = 0; i < 20 && !getAstrBridge(); i++) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+  }
+  const bridge = getAstrBridge();
+  if (bridge) {
     try {
-      await astrBridge.ready();
+      await bridge.ready();
     } catch (e) {
       console.warn('AstrBotPluginView ready warning:', e);
     }
@@ -1076,7 +1088,11 @@ setInterval(() => {
   }
 }, 15000);
 
-checkAuthAndBoot();
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', checkAuthAndBoot);
+} else {
+  checkAuthAndBoot();
+}
 </script>
 </body>
 </html>

@@ -85,6 +85,7 @@ class MarketWatchWebServer:
             "/api/auth/status",
             "/api/login",
             "/api/logout",
+            "/api/plugin/page/bridge-sdk.js",
         }:
             if not self._is_authenticated(request):
                 return web.json_response(
@@ -111,6 +112,7 @@ class MarketWatchWebServer:
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[self._auth_middleware])
         app.router.add_get("/", self.handle_index)
+        app.router.add_get("/api/plugin/page/bridge-sdk.js", self.handle_bridge_stub)
         app.router.add_get("/api/auth/status", self.handle_auth_status)
         app.router.add_post("/api/login", self.handle_login)
         app.router.add_post("/api/logout", self.handle_logout)
@@ -198,6 +200,13 @@ class MarketWatchWebServer:
         return web.Response(
             text=UI_HTML_PATH.read_text(encoding="utf-8"),
             content_type="text/html",
+            charset="utf-8",
+        )
+
+    async def handle_bridge_stub(self, _request: web.Request) -> web.Response:
+        return web.Response(
+            text="/* standalone mode */",
+            content_type="application/javascript",
             charset="utf-8",
         )
 
