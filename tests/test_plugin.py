@@ -1076,6 +1076,8 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(idx_resp.status, 200)
             self.assertIn("PoE2 主播市集监控", idx_resp.text)
             self.assertIn("AstrBotPluginView", idx_resp.text)
+            self.assertNotIn("confirm(", idx_resp.text)
+            self.assertIn("confirmModal", idx_resp.text)
 
             # 1b. Native AstrBot sidebar Web APIs registered on context!
             self.assertEqual(plugin._astrbot_web_api_count, 15)
@@ -1113,7 +1115,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ov_resp.status, 200)
             self.assertTrue(ov_resp.json_data["ok"])
 
-            # 5. Bulk import + manual check + feed
+            # 5. Bulk import + manual check + feed (with price/time sorting & Divine filter)
             bulk_resp = await srv.handle_bulk_targets(
                 FakeRequest(
                     method="POST",
@@ -1133,13 +1135,75 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(chk_resp.json_data["ok"])
             self.assertEqual(len(chk_resp.json_data["data"]["listings"]), 1)
 
-            feed_resp = await srv.handle_feed(
-                FakeRequest(path="/api/feed", query={"group": "做装大佬"})  # type: ignore[arg-type]
+            # Inject additional items to verify price_desc / price_asc / time_asc / currency=divine / min_divine
+            plugin._targets["belton#3929"].recent_listings.extend(
+                [
+                    {
+                        "id": "web_2",
+                        "item_name": "蓝玉",
+                        "rarity_zh": "稀有",
+                        "price_amount": 50.0,
+                        "price_currency": "exalted",
+                        "price_text": "50 崇高石",
+                        "divine_value": 0.125,
+                        "indexed": "2026-12-07T08:00:00Z",
+                    },
+                    {
+                        "id": "web_3",
+                        "item_name": "邪恶节杖",
+                        "rarity_zh": "稀有",
+                        "price_amount": 11000.0,
+                        "price_currency": "divine",
+                        "price_text": "11000 神圣石",
+                        "divine_value": 11000.0,
+                        "indexed": "2026-12-05T10:00:00Z",
+                    },
+                    {
+                        "id": "web_4",
+                        "item_name": "未标价装备",
+                        "rarity_zh": "稀有",
+                        "price_amount": None,
+                        "price_currency": "",
+                        "price_text": "未标价",
+                        "divine_value": None,
+                        "indexed": "2026-12-07T09:00:00Z",
+                    },
+                ]
             )
-            self.assertEqual(len(feed_resp.json_data["data"]["items"]), 1)
+
+            feed_price_desc = await srv.handle_feed(
+                FakeRequest(path="/api/feed", query={"group": "做装大佬", "sort": "price_desc"})  # type: ignore[arg-type]
+            )
             self.assertEqual(
-                feed_resp.json_data["data"]["items"][0]["item_name"],
-                "猎首 · 重革腰带",
+                [x["id"] for x in feed_price_desc.json_data["data"]["items"]],
+                ["web_3", "web_1", "web_2", "web_4"],
+            )
+
+            feed_price_asc = await srv.handle_feed(
+                FakeRequest(path="/api/feed", query={"sort": "price_asc"})  # type: ignore[arg-type]
+            )
+            self.assertEqual(
+                [x["id"] for x in feed_price_asc.json_data["data"]["items"]],
+                ["web_2", "web_1", "web_3", "web_4"],
+            )
+
+            feed_time_asc = await srv.handle_feed(
+                FakeRequest(path="/api/feed", query={"sort": "time_asc"})  # type: ignore[arg-type]
+            )
+            self.assertEqual(
+                [x["id"] for x in feed_time_asc.json_data["data"]["items"]],
+                ["web_3", "web_1", "web_2", "web_4"],
+            )
+
+            feed_divine_only = await srv.handle_feed(
+                FakeRequest(
+                    path="/api/feed",
+                    query={"currency": "divine", "sort": "price_desc", "min_divine": "500"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertEqual(
+                [x["id"] for x in feed_divine_only.json_data["data"]["items"]],
+                ["web_3"],
             )
 
             # 6. Web /lookup
@@ -1177,7 +1241,15 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(test_push.json_data["ok"])
             self.assertEqual(len(ctx.sent), 1)
 
-            # 8. Session update via Web API
+            # 8. Delete target (including account without #discriminator like NNNNLL)
+            plugin._targets["nnnnll"] = WatchTarget(account="NNNNLL", group="默认分组")
+            del_resp = await srv.handle_delete_target(
+                FakeRequest(method="POST", path="/api/targets/delete", body={"key": "nnnnll"})  # type: ignore[arg-type]
+            )
+            self.assertTrue(del_resp.json_data["ok"])
+            self.assertNotIn("nnnnll", plugin._targets)
+
+            # 9. Session update via Web API
             sess_resp = await srv.handle_set_session(
                 FakeRequest(
                     method="POST",

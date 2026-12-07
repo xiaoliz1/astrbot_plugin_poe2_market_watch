@@ -335,6 +335,9 @@ class MarketAdminService:
             raise AdminApiError("缺少目标账号 key", status_code=400)
         async with self.plugin._state_lock:
             removed = self.plugin._targets.pop(key, None)
+            if removed is None and key_raw in self.plugin._targets:
+                removed = self.plugin._targets.pop(key_raw, None)
+                key = key_raw
             if removed is None:
                 raise AdminApiError("目标不存在", status_code=404)
             for sub in self.plugin._subscriptions.values():
@@ -373,6 +376,30 @@ class MarketAdminService:
             "listings": target.recent_listings,
         }
 
+    @staticmethod
+    def _listing_divine_value(item: dict[str, Any], rates: Any) -> float | None:
+        raw_div = item.get("divine_value")
+        if isinstance(raw_div, (int, float)):
+            return float(raw_div)
+        amt = item.get("price_amount")
+        cur = str(item.get("price_currency", "") or "")
+        if amt is None or not cur:
+            return None
+        try:
+            famt = float(amt)
+        except (TypeError, ValueError):
+            return None
+        ccur = canonical_currency(cur)
+        if ccur == "divine":
+            return famt
+        converted = rates.to_divine(famt, cur) if rates is not None else None
+        if converted is not None:
+            return float(converted)
+        if ccur == "mirror":
+            # Ensure Mirror listings always sort above normal Divine listings even without mirror rate.
+            return famt * 1_000_000.0
+        return None
+
     async def get_feed(
         self,
         *,
@@ -380,6 +407,9 @@ class MarketAdminService:
         account: str = "",
         rarity: str = "",
         q: str = "",
+        currency: str = "",
+        sort: str = "time_desc",
+        min_divine: float = 0.0,
         limit: int = 60,
     ) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -387,9 +417,18 @@ class MarketAdminService:
         account_filter = normalize_account_key(account)
         rarity_filter = str(rarity or "").strip().casefold()
         search_q = str(q or "").strip().casefold()
+        currency_filter = canonical_currency(currency) if str(currency or "").strip() else ""
+        sort_mode = str(sort or "time_desc").strip().lower()
+        if sort_mode not in {"time_desc", "time_asc", "price_desc", "price_asc"}:
+            sort_mode = "time_desc"
+        try:
+            min_div_val = max(0.0, float(min_divine or 0.0))
+        except (TypeError, ValueError):
+            min_div_val = 0.0
         safe_limit = max(1, min(200, int(limit or 60)))
 
         default_region = self.plugin._engine.configured_region()
+        rates = self.plugin._engine.current_rates
         items: list[dict[str, Any]] = []
         async with self.plugin._state_lock:
             for target in self.plugin._targets.values():
@@ -402,6 +441,13 @@ class MarketAdminService:
                         rarity_filter
                         and str(listing.get("rarity_zh", "")).casefold() != rarity_filter
                     ):
+                        continue
+                    if currency_filter:
+                        item_cur = canonical_currency(str(listing.get("price_currency", "") or ""))
+                        if item_cur != currency_filter:
+                            continue
+                    div_val = self._listing_divine_value(listing, rates)
+                    if min_div_val > 0 and (div_val is None or div_val < min_div_val):
                         continue
                     if search_q:
                         haystack = " ".join(
@@ -418,6 +464,9 @@ class MarketAdminService:
                     enriched["target_key"] = target.key
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
+                    if enriched.get("divine_value") is None and div_val is not None:
+                        enriched["divine_value"] = round(div_val, 4)
+                    enriched["_sort_divine"] = div_val
                     reg = str(enriched.get("region") or default_region)
                     lg = str(enriched.get("league") or target.league_name or "")
                     if ":" in lg and lg.split(":", 1)[0] in {"cn", "international"}:
@@ -429,8 +478,40 @@ class MarketAdminService:
                     )
                     items.append(enriched)
 
-        items.sort(key=lambda x: str(x.get("indexed") or ""), reverse=True)
-        return {"items": items[:safe_limit], "total": len(items)}
+        if sort_mode == "time_asc":
+            items.sort(key=lambda x: (str(x.get("indexed") or "") == "", str(x.get("indexed") or "")))
+        elif sort_mode == "price_desc":
+            # Priced items highest-first, unpriced items last; tie-break by newest indexed.
+            items.sort(key=lambda x: str(x.get("indexed") or ""), reverse=True)
+            items.sort(
+                key=lambda x: (
+                    x.get("_sort_divine") is not None,
+                    float(x.get("_sort_divine") or 0.0),
+                ),
+                reverse=True,
+            )
+        elif sort_mode == "price_asc":
+            # Priced items lowest-first, unpriced items last; tie-break by newest indexed.
+            items.sort(key=lambda x: str(x.get("indexed") or ""), reverse=True)
+            items.sort(
+                key=lambda x: (
+                    x.get("_sort_divine") is None,
+                    float(x.get("_sort_divine") or 0.0),
+                )
+            )
+        else:
+            items.sort(key=lambda x: str(x.get("indexed") or ""), reverse=True)
+
+        result_items = []
+        for item in items[:safe_limit]:
+            item.pop("_sort_divine", None)
+            result_items.append(item)
+        return {
+            "items": result_items,
+            "total": len(items),
+            "sort": sort_mode,
+            "currency": currency_filter,
+        }
 
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -690,12 +771,19 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                 limit = int(q.get("limit", "60") or 60)
             except ValueError:
                 limit = 60
+            try:
+                min_divine = float(q.get("min_divine", "0") or 0)
+            except ValueError:
+                min_divine = 0.0
             return _ok(
                 await service.get_feed(
                     group=str(q.get("group", "") or ""),
                     account=str(q.get("account", "") or ""),
                     rarity=str(q.get("rarity", "") or ""),
                     q=str(q.get("q", "") or ""),
+                    currency=str(q.get("currency", "") or ""),
+                    sort=str(q.get("sort", "time_desc") or "time_desc"),
+                    min_divine=min_divine,
                     limit=limit,
                 )
             )

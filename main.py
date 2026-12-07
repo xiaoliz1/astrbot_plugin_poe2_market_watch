@@ -59,7 +59,7 @@ KV_USER_SESSIONS_KEY = "market_watch_user_sessions"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.7.0",
+    "1.7.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""

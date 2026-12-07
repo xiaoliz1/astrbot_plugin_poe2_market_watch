@@ -281,12 +281,19 @@ class MarketWatchWebServer:
             limit = int(request.query.get("limit", "60") or 60)
         except ValueError:
             limit = 60
+        try:
+            min_divine = float(request.query.get("min_divine", "0") or 0)
+        except ValueError:
+            min_divine = 0.0
         return self._ok(
             await self.service.get_feed(
                 group=request.query.get("group", ""),
                 account=request.query.get("account", ""),
                 rarity=request.query.get("rarity", ""),
                 q=request.query.get("q", ""),
+                currency=request.query.get("currency", ""),
+                sort=request.query.get("sort", "time_desc"),
+                min_divine=min_divine,
                 limit=limit,
             )
         )

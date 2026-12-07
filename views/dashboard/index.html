@@ -117,7 +117,25 @@
   .tab-pane { display: none; }
   .tab-pane.active { display: block; }
 
-  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .sort-bar {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    margin-bottom: 14px; padding: 8px 12px;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .sort-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .sort-chip {
+    background: #1a2030; border: 1px solid var(--border); color: var(--muted);
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .sort-chip:hover { color: var(--text); border-color: #3d4b6e; }
+  .sort-chip.active {
+    background: rgba(200, 155, 60, 0.18);
+    border-color: var(--gold);
+    color: var(--gold-bright);
+  }
+  .sort-meta { font-size: 12px; color: var(--muted); }
   .input, select, textarea {
     background: var(--bg-input); border: 1px solid var(--border);
     color: var(--text); border-radius: 8px; padding: 8px 12px;
@@ -298,7 +316,7 @@
   <!-- Tab 1: Feed -->
   <div class="tab-pane active" id="pane-feed">
     <div class="toolbar">
-      <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:220px" oninput="loadFeed()">
+      <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:200px" oninput="loadFeed()">
       <select id="feedGroup" onchange="loadFeed()"><option value="">全部分组</option></select>
       <select id="feedAccount" onchange="loadFeed()"><option value="">全部主播</option></select>
       <select id="feedRarity" onchange="loadFeed()">
@@ -310,7 +328,31 @@
         <option value="宝石">宝石</option>
         <option value="通货">通货</option>
       </select>
+      <select id="feedCurrency" onchange="syncFeedControls(); loadFeed()">
+        <option value="">全部通货</option>
+        <option value="divine">💎 仅神圣石</option>
+        <option value="exalted">⚡ 仅崇高石</option>
+        <option value="chaos">🌀 仅混沌石</option>
+        <option value="mirror">🪞 仅魔镜</option>
+      </select>
+      <select id="feedSort" onchange="syncFeedControls(); loadFeed()">
+        <option value="time_desc">🕒 时间：最新优先</option>
+        <option value="time_asc">🕒 时间：最早优先</option>
+        <option value="price_desc">💰 价格：从高到低</option>
+        <option value="price_asc">💰 价格：从低到高</option>
+      </select>
+      <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="loadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
       <button class="btn" onclick="loadFeed()">刷新列表</button>
+    </div>
+    <div class="sort-bar">
+      <div class="sort-chips">
+        <button class="sort-chip active" id="chip-time_desc" onclick="setFeedSort('time_desc')">🕒 最新上架</button>
+        <button class="sort-chip" id="chip-time_asc" onclick="setFeedSort('time_asc')">🕒 最早上架</button>
+        <button class="sort-chip" id="chip-price_desc" onclick="setFeedSort('price_desc')">💰 价格高→低</button>
+        <button class="sort-chip" id="chip-price_asc" onclick="setFeedSort('price_asc')">💰 价格低→高</button>
+        <button class="sort-chip" id="chip-divine" onclick="toggleFeedDivine()">💎 仅看神圣石</button>
+      </div>
+      <div class="sort-meta" id="feedCountMeta">共 0 件</div>
     </div>
     <div class="feed-grid" id="feedGrid"></div>
   </div>
@@ -352,6 +394,15 @@
           <option value="8" selected>最新 8 件</option>
           <option value="10">最新 10 件</option>
         </select>
+        <select id="lookupSort" onchange="renderLookupGrid()">
+          <option value="time_desc">🕒 时间：最新优先</option>
+          <option value="time_asc">🕒 时间：最早优先</option>
+          <option value="price_desc">💰 价格：从高到低</option>
+          <option value="price_asc">💰 价格：从低到高</option>
+        </select>
+        <label class="switch" title="仅显示神圣石标价">
+          <input type="checkbox" id="lookupDivineOnly" onchange="renderLookupGrid()"> 💎 仅神圣石
+        </label>
         <button class="btn primary" id="btnLookup" onclick="doLookup()">立即查询</button>
       </div>
     </div>
@@ -513,6 +564,18 @@
   </div>
 </div>
 
+<!-- In-page Confirm Modal (works inside sandboxed AstrBot iframes where window.confirm is blocked) -->
+<div class="modal-bg" id="confirmModal">
+  <div class="modal" style="max-width:420px">
+    <h3 id="confirmTitle">确认操作</h3>
+    <p id="confirmMessage" style="font-size:13.5px;color:var(--text);line-height:1.6"></p>
+    <div class="modal-actions">
+      <button class="btn" onclick="resolveConfirm(false)">取消</button>
+      <button class="btn danger" id="confirmOkBtn" onclick="resolveConfirm(true)">确认删除</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -524,6 +587,7 @@ function getAstrBridge() {
 let stateOverview = null;
 let stateTargets = [];
 let stateSubs = [];
+let stateLookupListings = [];
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -590,6 +654,25 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     document.getElementById('pane-' + btn.dataset.tab).classList.add('active');
   });
 });
+
+let _confirmResolver = null;
+
+function showConfirm(title, message, okLabel = '确认') {
+  document.getElementById('confirmTitle').textContent = title || '确认操作';
+  document.getElementById('confirmMessage').textContent = message || '';
+  document.getElementById('confirmOkBtn').textContent = okLabel || '确认';
+  document.getElementById('confirmModal').classList.add('show');
+  return new Promise(resolve => {
+    _confirmResolver = resolve;
+  });
+}
+
+function resolveConfirm(ok) {
+  closeModal('confirmModal');
+  const fn = _confirmResolver;
+  _confirmResolver = null;
+  if (typeof fn === 'function') fn(!!ok);
+}
 
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
@@ -808,28 +891,66 @@ function renderTargets() {
             <button class="btn sm" onclick="checkTargetNow('${esc(t.key)}', this)">立即拉取</button>
             <button class="btn sm" onclick="openTargetModal('${esc(t.key)}')">编辑</button>
             <button class="btn sm" onclick="toggleTargetEnabled('${esc(t.key)}', ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
-            <button class="btn sm danger" onclick="deleteTarget('${esc(t.key)}', '${esc(t.display_name)}')">删除</button>
+            <button class="btn sm danger" onclick="deleteTarget('${esc(t.key)}')">删除</button>
           </div>
         </td>
       </tr>`;
   }).join('');
 }
 
+function syncFeedControls() {
+  const sortVal = document.getElementById('feedSort').value || 'time_desc';
+  const curVal = document.getElementById('feedCurrency').value || '';
+  ['time_desc', 'time_asc', 'price_desc', 'price_asc'].forEach(k => {
+    const el = document.getElementById('chip-' + k);
+    if (el) el.classList.toggle('active', sortVal === k);
+  });
+  const divChip = document.getElementById('chip-divine');
+  if (divChip) divChip.classList.toggle('active', curVal === 'divine');
+}
+
+function setFeedSort(mode) {
+  document.getElementById('feedSort').value = mode;
+  syncFeedControls();
+  loadFeed();
+}
+
+function toggleFeedDivine() {
+  const sel = document.getElementById('feedCurrency');
+  sel.value = sel.value === 'divine' ? '' : 'divine';
+  syncFeedControls();
+  loadFeed();
+}
+
 async function loadFeed() {
+  syncFeedControls();
   const params = {};
   const q = document.getElementById('feedSearch').value.trim();
   const g = document.getElementById('feedGroup').value;
   const a = document.getElementById('feedAccount').value;
   const r = document.getElementById('feedRarity').value;
+  const cur = document.getElementById('feedCurrency').value;
+  const sort = document.getElementById('feedSort').value || 'time_desc';
+  const minDiv = document.getElementById('feedMinDiv').value.trim();
   if (q) params.q = q;
   if (g) params.group = g;
   if (a) params.account = a;
   if (r) params.rarity = r;
+  if (cur) params.currency = cur;
+  if (sort) params.sort = sort;
+  if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
   const res = await apiGet('feed', params);
   const items = (res && res.items) ? res.items : [];
+  const total = (res && typeof res.total === 'number') ? res.total : items.length;
+  const metaEl = document.getElementById('feedCountMeta');
+  if (metaEl) {
+    metaEl.textContent = total > items.length
+      ? `展示 ${items.length} / 匹配 ${total} 件`
+      : `共 ${total} 件`;
+  }
   const grid = document.getElementById('feedGrid');
   if (!items.length) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无已采集的上架物品记录。添加监控目标并等待首轮采集（或点「立即拉取」）后将在此实时展示。</div>';
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无符合筛选条件的上架物品记录。可放宽筛选条件，或添加监控目标后点「立即拉取」。</div>';
     return;
   }
   grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
@@ -915,13 +1036,16 @@ async function toggleTargetEnabled(key, enabled) {
   } catch (e) { showToast(e.message); }
 }
 
-async function deleteTarget(key, name) {
-  if (!confirm(`确定移除监控目标「${name}」吗？`)) return;
+async function deleteTarget(key) {
+  const target = stateTargets.find(x => x.key === key);
+  const name = target ? (target.display_name || target.account || key) : key;
+  const ok = await showConfirm('移除监控目标', `确定移除监控目标「${name}」吗？移除后将不再采集该账号的上架记录。`, '确认删除');
+  if (!ok) return;
   try {
     await apiPost('targets/delete', {key});
-    showToast('已删除目标');
+    showToast(`已删除目标：${name}`);
     await refreshAll();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showToast('删除失败：' + e.message); }
 }
 
 async function checkTargetNow(key, btn) {
@@ -938,6 +1062,38 @@ async function checkTargetNow(key, btn) {
     btn.disabled = false;
     btn.textContent = old;
   }
+}
+
+function renderLookupGrid() {
+  const grid = document.getElementById('lookupGrid');
+  let items = Array.isArray(stateLookupListings) ? stateLookupListings.slice() : [];
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">该账号当前赛季市集暂无在售物品。</div>';
+    return;
+  }
+  const divOnly = document.getElementById('lookupDivineOnly').checked;
+  if (divOnly) {
+    items = items.filter(it => ['divine', 'divineorb'].includes(String(it.price_currency || '').toLowerCase()));
+  }
+  const sortMode = document.getElementById('lookupSort').value || 'time_desc';
+  const divVal = it => (typeof it.divine_value === 'number' ? it.divine_value : null);
+  items.sort((a, b) => {
+    const ta = String(a.indexed || '');
+    const tb = String(b.indexed || '');
+    if (sortMode === 'time_asc') return ta.localeCompare(tb);
+    if (sortMode === 'price_desc' || sortMode === 'price_asc') {
+      const va = divVal(a), vb = divVal(b);
+      if (va === null && vb === null) return tb.localeCompare(ta);
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      if (va !== vb) return sortMode === 'price_desc' ? (vb - va) : (va - vb);
+      return tb.localeCompare(ta);
+    }
+    return tb.localeCompare(ta);
+  });
+  grid.innerHTML = items.length
+    ? items.map(it => renderItemCard(it, false)).join('')
+    : '<div class="empty" style="grid-column:1/-1">当前筛选条件下无匹配物品（尝试取消「仅神圣石」）。</div>';
 }
 
 async function doLookup() {
@@ -958,10 +1114,8 @@ async function doLookup() {
         <div><strong>${esc(res.account)}</strong> · 赛季 ${esc(res.league)} · 共在售 <strong>${res.total}</strong> 件 ${link}</div>
         <div>${addBtn}</div>
       </div>`;
-    const grid = document.getElementById('lookupGrid');
-    grid.innerHTML = (res.listings && res.listings.length)
-      ? res.listings.map(it => renderItemCard(it, false)).join('')
-      : '<div class="empty" style="grid-column:1/-1">该账号当前赛季市集暂无在售物品。</div>';
+    stateLookupListings = Array.isArray(res.listings) ? res.listings : [];
+    renderLookupGrid();
   } catch (e) {
     showToast('商查失败：' + e.message);
   } finally {
@@ -1056,12 +1210,13 @@ async function testSub(umo, btn) {
 }
 
 async function deleteSub(umo) {
-  if (!confirm(`确定退订会话 ${umo} 吗？`)) return;
+  const ok = await showConfirm('退订 QQ 会话', `确定退订会话「${umo}」吗？`, '确认退订');
+  if (!ok) return;
   try {
     await apiPost('subscriptions/delete', {umo});
     showToast('已删除订阅');
     await refreshAll();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showToast('退订失败：' + e.message); }
 }
 
 async function saveSession() {
@@ -1076,12 +1231,13 @@ async function saveSession() {
 }
 
 async function clearSession() {
-  if (!confirm('确定清除运行时 POESESSID 吗？')) return;
+  const ok = await showConfirm('清除运行时会话', '确定清除管理员在后台设置的运行时 POESESSID 吗？（不影响群友私聊绑定的个人会话）', '确认清除');
+  if (!ok) return;
   try {
     const res = await apiPost('session', {action: 'clear'});
     showToast(res.message || '已清除');
     await loadOverview();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showToast('清除失败：' + e.message); }
 }
 
 async function refreshLeagueNow() {
