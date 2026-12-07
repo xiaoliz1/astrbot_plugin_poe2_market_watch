@@ -154,6 +154,7 @@ class Poe2TradeClient:
         self._proxy_url = proxy_url.strip()
         self._region = normalize_region(region)
         self._session: aiohttp.ClientSession | None = None
+        self._session_loop: asyncio.AbstractEventLoop | None = None
         self._league_lock = asyncio.Lock()
         self._league_cache: LeagueContext | None = None
         self._league_cache_expires = 0.0
@@ -182,15 +183,22 @@ class Poe2TradeClient:
                 self.last_league_error = None
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
+        loop = asyncio.get_running_loop()
+        if (
+            self._session is None
+            or self._session.closed
+            or self._session_loop is not loop
+        ):
             timeout = aiohttp.ClientTimeout(total=30)
             self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session_loop = loop
         return self._session
 
     async def close(self) -> None:
         if self._session and not self._session.closed:
             await self._session.close()
         self._session = None
+        self._session_loop = None
 
     def _base_headers(self, session_id: str = "", *, referer: str = "") -> dict[str, str]:
         base = server_http_base(self._region)
@@ -518,7 +526,6 @@ class Poe2TradeClient:
                 status_code=401,
             )
 
-        session = await self._ensure_session()
         base = server_http_base(region)
         encoded_league = quote(league, safe="")
         url = f"{base}/api/trade2/search/poe2/{encoded_league}"
@@ -531,52 +538,62 @@ class Poe2TradeClient:
         )
         headers["Content-Type"] = "application/json"
 
-        try:
-            async with session.post(
-                url, json=payload, headers=headers, **self._proxy_kwargs()
-            ) as resp:
-                backoff = self.rate_limiter.update_from_headers(
-                    "search", resp.headers, resp.status
-                )
-                text = await resp.text()
-                try:
-                    data = json.loads(text) if text else {}
-                except json.JSONDecodeError:
-                    data = {}
+        data: Any = {}
+        for attempt in range(2):
+            session = await self._ensure_session()
+            try:
+                async with session.post(
+                    url, json=payload, headers=headers, **self._proxy_kwargs()
+                ) as resp:
+                    backoff = self.rate_limiter.update_from_headers(
+                        "search", resp.headers, resp.status
+                    )
+                    text = await resp.text()
+                    try:
+                        data = json.loads(text) if text else {}
+                    except json.JSONDecodeError:
+                        data = {}
 
-                if resp.status in {401, 403}:
-                    if region != "cn" and session_id and allow_anonymous_fallback:
-                        # Retry once anonymously on International so an expired POESESSID never breaks polling.
-                        LOGGER.warning(
-                            "POESESSID 搜索鉴权失败（HTTP %s），自动降级为免登录搜索。",
-                            resp.status,
+                    if resp.status in {401, 403}:
+                        if region != "cn" and session_id and allow_anonymous_fallback:
+                            # Retry once anonymously on International so an expired POESESSID never breaks polling.
+                            LOGGER.warning(
+                                "POESESSID 搜索鉴权失败（HTTP %s），自动降级为免登录搜索。",
+                                resp.status,
+                            )
+                            return await self.search_account_listings(
+                                league,
+                                account_name,
+                                session_id="",
+                                allow_anonymous_fallback=False,
+                            )
+                        raise SessionAuthError(
+                            f"{region_label(region)}市集鉴权失败（HTTP {resp.status}），请更新 POESESSID",
+                            status_code=resp.status,
                         )
-                        return await self.search_account_listings(
-                            league,
-                            account_name,
-                            session_id="",
-                            allow_anonymous_fallback=False,
+                    if resp.status == 429:
+                        raise RateLimitHitError(
+                            f"搜索接口触发限流（HTTP 429），已自动冷却 {int(backoff or 60)} 秒",
+                            retry_after=backoff or 60.0,
                         )
-                    raise SessionAuthError(
-                        f"{region_label(region)}市集鉴权失败（HTTP {resp.status}），请更新 POESESSID",
-                        status_code=resp.status,
-                    )
-                if resp.status == 429:
-                    raise RateLimitHitError(
-                        f"搜索接口触发限流（HTTP 429），已自动冷却 {int(backoff or 60)} 秒",
-                        retry_after=backoff or 60.0,
-                    )
-                if resp.status >= 400:
-                    msg = _extract_error_message(
-                        data, f"搜索接口返回 HTTP {resp.status}"
-                    )
-                    raise TradeApiError(msg, status_code=resp.status)
-        except asyncio.CancelledError:
-            raise
-        except TradeApiError:
-            raise
-        except Exception as exc:
-            raise TradeApiError(f"连接市集搜索接口失败：{str(exc)[:180]}") from exc
+                    if resp.status >= 400:
+                        msg = _extract_error_message(
+                            data, f"搜索接口返回 HTTP {resp.status}"
+                        )
+                        raise TradeApiError(msg, status_code=resp.status)
+                break
+            except asyncio.CancelledError:
+                raise
+            except TradeApiError:
+                raise
+            except RuntimeError as exc:
+                if attempt == 0 and "session is closed" in str(exc).lower():
+                    self._session = None
+                    self._session_loop = None
+                    continue
+                raise TradeApiError(f"连接市集搜索接口失败：{str(exc)[:180]}") from exc
+            except Exception as exc:
+                raise TradeApiError(f"连接市集搜索接口失败：{str(exc)[:180]}") from exc
 
         if not isinstance(data, dict) or not isinstance(data.get("result"), list):
             raise TradeApiError(
@@ -598,7 +615,6 @@ class Poe2TradeClient:
         """Fetch full item & price payloads in chunks of up to 10 IDs."""
         if not item_ids:
             return []
-        session = await self._ensure_session()
         target_ids = [str(i).strip() for i in item_ids if str(i).strip()][:max_items]
         results: list[dict[str, Any]] = []
 
@@ -610,57 +626,67 @@ class Poe2TradeClient:
             url = f"{base}/api/trade2/fetch/{ids_part}?query={quote(query_id, safe='')}"
             await self.rate_limiter.acquire("fetch")
             headers = self._base_headers(session_id=session_id)
-            try:
-                async with session.get(
-                    url, headers=headers, **self._proxy_kwargs()
-                ) as resp:
-                    backoff = self.rate_limiter.update_from_headers(
-                        "fetch", resp.headers, resp.status
-                    )
-                    text = await resp.text()
-                    try:
-                        data = json.loads(text) if text else {}
-                    except json.JSONDecodeError:
-                        data = {}
+            data: Any = {}
+            for attempt in range(2):
+                session = await self._ensure_session()
+                try:
+                    async with session.get(
+                        url, headers=headers, **self._proxy_kwargs()
+                    ) as resp:
+                        backoff = self.rate_limiter.update_from_headers(
+                            "fetch", resp.headers, resp.status
+                        )
+                        text = await resp.text()
+                        try:
+                            data = json.loads(text) if text else {}
+                        except json.JSONDecodeError:
+                            data = {}
 
-                    if resp.status in {401, 403}:
-                        if region != "cn" and session_id:
-                            # Retry this chunk anonymously on International.
-                            async with session.get(
-                                url,
-                                headers=self._base_headers(session_id=""),
-                                **self._proxy_kwargs(),
-                            ) as retry_resp:
-                                self.rate_limiter.update_from_headers(
-                                    "fetch", retry_resp.headers, retry_resp.status
-                                )
-                                if retry_resp.status != 200:
-                                    raise TradeApiError(
-                                        f"拉取物品详情失败（HTTP {retry_resp.status}）",
-                                        status_code=retry_resp.status,
+                        if resp.status in {401, 403}:
+                            if region != "cn" and session_id:
+                                # Retry this chunk anonymously on International.
+                                async with session.get(
+                                    url,
+                                    headers=self._base_headers(session_id=""),
+                                    **self._proxy_kwargs(),
+                                ) as retry_resp:
+                                    self.rate_limiter.update_from_headers(
+                                        "fetch", retry_resp.headers, retry_resp.status
                                     )
-                                data = await retry_resp.json(content_type=None)
-                        else:
-                            raise SessionAuthError(
-                                f"{region_label(region)}拉取详情鉴权失败（HTTP {resp.status}），请更新 POESESSID",
-                                status_code=resp.status,
+                                    if retry_resp.status != 200:
+                                        raise TradeApiError(
+                                            f"拉取物品详情失败（HTTP {retry_resp.status}）",
+                                            status_code=retry_resp.status,
+                                        )
+                                    data = await retry_resp.json(content_type=None)
+                            else:
+                                raise SessionAuthError(
+                                    f"{region_label(region)}拉取详情鉴权失败（HTTP {resp.status}），请更新 POESESSID",
+                                    status_code=resp.status,
+                                )
+                        elif resp.status == 429:
+                            raise RateLimitHitError(
+                                f"详情接口触发限流（HTTP 429），已冷却 {int(backoff or 60)} 秒",
+                                retry_after=backoff or 60.0,
                             )
-                    elif resp.status == 429:
-                        raise RateLimitHitError(
-                            f"详情接口触发限流（HTTP 429），已冷却 {int(backoff or 60)} 秒",
-                            retry_after=backoff or 60.0,
-                        )
-                    elif resp.status >= 400:
-                        msg = _extract_error_message(
-                            data, f"拉取物品详情失败（HTTP {resp.status}）"
-                        )
-                        raise TradeApiError(msg, status_code=resp.status)
-            except asyncio.CancelledError:
-                raise
-            except TradeApiError:
-                raise
-            except Exception as exc:
-                raise TradeApiError(f"拉取物品详情连接失败：{str(exc)[:180]}") from exc
+                        elif resp.status >= 400:
+                            msg = _extract_error_message(
+                                data, f"拉取物品详情失败（HTTP {resp.status}）"
+                            )
+                            raise TradeApiError(msg, status_code=resp.status)
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except TradeApiError:
+                    raise
+                except RuntimeError as exc:
+                    if attempt == 0 and "session is closed" in str(exc).lower():
+                        self._session = None
+                        self._session_loop = None
+                        continue
+                    raise TradeApiError(f"拉取物品详情连接失败：{str(exc)[:180]}") from exc
+                except Exception as exc:
+                    raise TradeApiError(f"拉取物品详情连接失败：{str(exc)[:180]}") from exc
 
             entries = data.get("result") if isinstance(data, dict) else None
             if isinstance(entries, list):
@@ -679,7 +705,6 @@ class Poe2TradeClient:
         """Yield batches of newly listed item IDs from PoE2 Trade2 Live WebSocket."""
         if not session_id:
             raise SessionAuthError("未配置 POESESSID，无法建立实时 WebSocket 连接")
-        session = await self._ensure_session()
         region = self._region
         ws_url = (
             f"{server_ws_base(region)}/api/trade2/live/poe2/"
@@ -691,6 +716,7 @@ class Poe2TradeClient:
             "Cookie": f"POESESSID={session_id}",
         }
         await self.rate_limiter.acquire("live")
+        session = await self._ensure_session()
         try:
             async with session.ws_connect(
                 ws_url,

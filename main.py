@@ -57,7 +57,7 @@ KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.6.0",
+    "1.6.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
