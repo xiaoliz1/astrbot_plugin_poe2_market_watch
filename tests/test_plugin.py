@@ -180,11 +180,17 @@ def _install_optional_stubs() -> None:
                 umo: str = "qq:GroupMessage:10001",
                 is_admin: bool = True,
                 is_private: bool = False,
+                platform_id: str = "qq",
+                sender_id: str = "100001",
+                sender_name: str = "测试群友",
             ) -> None:
                 self._message = message
                 self.unified_msg_origin = umo
                 self._is_admin = is_admin
                 self._is_private = is_private
+                self._platform_id = platform_id
+                self._sender_id = sender_id
+                self._sender_name = sender_name
 
             def get_message_str(self) -> str:
                 return self._message
@@ -194,6 +200,15 @@ def _install_optional_stubs() -> None:
 
             def is_private_chat(self) -> bool:
                 return self._is_private
+
+            def get_platform_id(self) -> str:
+                return self._platform_id
+
+            def get_sender_id(self) -> str:
+                return self._sender_id
+
+            def get_sender_name(self) -> str:
+                return self._sender_name
 
             def plain_result(self, text: str) -> str:
                 return text
@@ -581,6 +596,8 @@ class FakeTradeClient:
         self.live_batches: list[list[str]] = []
         self.raise_ws_auth = False
         self.last_league_error: str | None = None
+        self.used_session_ids: list[str] = []
+        self.invalid_sessions: set[str] = set()
 
     def update_network_config(
         self, user_agent: str, proxy_url: str, region: str | None = None
@@ -608,8 +625,12 @@ class FakeTradeClient:
         )
 
     async def search_account_listings(
-        self, league: str, account_name: str, **_kwargs: Any
+        self, league: str, account_name: str, **kwargs: Any
     ) -> tuple[str, list[str], int]:
+        sid = str(kwargs.get("session_id", "") or "")
+        self.used_session_ids.append(sid)
+        if sid and sid in self.invalid_sessions:
+            raise SessionAuthError("POESESSID expired (401)", status_code=401)
         qid, ids = self.search_results.get(account_name.casefold(), ("q_empty", []))
         return qid, list(ids), len(ids)
 
@@ -688,6 +709,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
 
         cfg = {
             "monitor_enabled": True,
+            "poe2_session_id": "test_poll_sid_1",
             "show_item_mods": True,
             "max_mods_per_item": 4,
             "max_details_per_notice": 4,
@@ -773,6 +795,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
 
         cfg = {
             "monitor_enabled": True,
+            "poe2_session_id": "test_card_sid_1",
             "card_image_enabled": True,
             "show_item_mods": True,
             "max_mods_per_item": 4,
@@ -942,7 +965,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(cn_mods, ["[P1] +180 生命上限", "[S1] 冰霜抗性 +42%"])
 
-        # 3. Verify /市集会话 rejects group chats and works in private chat
+        # 3. Verify /市集会话 rejects group chats and works in private chat (per-user pool)
         ctx = Context()
         cfg = AstrBotConfig({"monitor_enabled": False, "server_region": "cn"})
         plugin = Poe2MarketWatchPlugin(ctx, cfg)
@@ -951,11 +974,16 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             grp_out = [
                 x
                 async for x in plugin.cmd_set_session(
-                    AstrMessageEvent("/市集会话 my_secret_cookie", is_private=False)
+                    AstrMessageEvent(
+                        "/市集会话 my_secret_cookie",
+                        is_private=False,
+                        sender_id="888",
+                    )
                 )
             ]
-            self.assertIn("仅限私聊", grp_out[0])
-            self.assertEqual(plugin._engine.runtime_session_id, "")
+            self.assertIn("仅限【私聊机器人】", grp_out[0])
+            self.assertIn("F12", grp_out[0])
+            self.assertEqual(plugin._user_sessions, {})
 
             priv_out = [
                 x
@@ -964,11 +992,14 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
                         "/市集会话 POESESSID=cn_cookie_999",
                         umo="qq:FriendMessage:888",
                         is_private=True,
+                        sender_id="888",
+                        sender_name="阿明",
                     )
                 )
             ]
-            self.assertIn("已保存国服 POESESSID", priv_out[0])
-            self.assertEqual(plugin._engine.runtime_session_id, "cn_cookie_999")
+            self.assertIn("已安全绑定", priv_out[0])
+            self.assertIn("qq:888", plugin._user_sessions)
+            self.assertEqual(plugin._user_sessions["qq:888"]["session_id"], "cn_cookie_999")
             self.assertEqual(plugin._engine._active_session_id(), "cn_cookie_999")
 
             clr_out = [
@@ -978,11 +1009,12 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
                         "/市集会话 清除",
                         umo="qq:FriendMessage:888",
                         is_private=True,
+                        sender_id="888",
                     )
                 )
             ]
             self.assertIn("已清除", clr_out[0])
-            self.assertEqual(plugin._engine.runtime_session_id, "")
+            self.assertNotIn("qq:888", plugin._user_sessions)
         finally:
             await plugin.terminate()
 
@@ -1014,6 +1046,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         cfg = AstrBotConfig(
             {
                 "monitor_enabled": True,
+                "poe2_session_id": "web_test_sid_001",
                 "webui_enabled": False,
                 "webui_password": "secret-pass",
             }
@@ -1193,9 +1226,44 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("猫哥", lst)
             self.assertNotIn("Ziz", lst)
 
-            # Subscribe group + threshold
+            # Subscribe BEFORE binding personal POESESSID -> blocked with F12 tutorial!
+            blocked_sub = await run_cmd(
+                plugin.cmd_subscribe(
+                    AstrMessageEvent(
+                        "/市集订阅 分组:热门主播 min=1d",
+                        sender_id="20001",
+                        sender_name="小王",
+                    )
+                )
+            )
+            self.assertIn("POESESSID", blocked_sub)
+            self.assertIn("F12", blocked_sub)
+            self.assertIn("/市集会话", blocked_sub)
+            self.assertEqual(len(plugin._subscriptions), 0)
+
+            # Bind personal POESESSID via private chat
+            bind_res = await run_cmd(
+                plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 POESESSID=user_xiaowang_sid",
+                        umo="qq:FriendMessage:20001",
+                        is_private=True,
+                        sender_id="20001",
+                        sender_name="小王",
+                    )
+                )
+            )
+            self.assertIn("已安全绑定", bind_res)
+
+            # Subscribe group + threshold now succeeds!
             sub_res = await run_cmd(
-                plugin.cmd_subscribe(AstrMessageEvent("/市集订阅 分组:热门主播 min=1d"))
+                plugin.cmd_subscribe(
+                    AstrMessageEvent(
+                        "/市集订阅 分组:热门主播 min=1d",
+                        sender_id="20001",
+                        sender_name="小王",
+                    )
+                )
             )
             self.assertIn("热门主播", sub_res)
             self.assertIn("1 神圣石", sub_res)
@@ -1223,6 +1291,113 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             # Unsubscribe
             unsub_res = await run_cmd(plugin.cmd_unsubscribe(AstrMessageEvent("/市集退订")))
             self.assertIn("已取消", unsub_res)
+        finally:
+            await plugin.terminate()
+
+
+    async def test_user_session_pool_rotation_and_failover(self) -> None:
+        ctx = Context()
+        cfg = AstrBotConfig(
+            {
+                "monitor_enabled": True,
+                "require_user_session": True,
+                "card_image_enabled": False,
+            }
+        )
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        fake_client = FakeTradeClient()
+        item1 = _sample_fetch_entry("pool_1", account="Belton#3929", amount=12, currency="divine")
+        fake_client.fetch_db = {"pool_1": item1}
+        fake_client.search_results["belton#3929"] = ("q_pool", ["pool_1"])
+        plugin._client = fake_client  # type: ignore[assignment]
+        plugin._engine.client = fake_client  # type: ignore[assignment]
+
+        try:
+            await plugin._ensure_state_loaded()
+            plugin._targets["belton#3929"] = WatchTarget(
+                account="Belton#3929", alias="Belton", group="做装大佬"
+            )
+
+            async def run_cmd(coro_gen) -> str:
+                out = []
+                async for item in coro_gen:
+                    out.append(str(item))
+                return "\n".join(out)
+
+            # Tutorial command works directly
+            tut = await run_cmd(plugin.cmd_tutorial(AstrMessageEvent("/市集教程")))
+            self.assertIn("F12", tut)
+            self.assertIn("POESESSID", tut)
+
+            # Two different users bind their own POESESSIDs in private chat
+            r1 = await run_cmd(
+                plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 sid_user_A",
+                        umo="qq:FriendMessage:3001",
+                        is_private=True,
+                        sender_id="3001",
+                        sender_name="老A",
+                    )
+                )
+            )
+            self.assertIn("已安全绑定", r1)
+
+            r2 = await run_cmd(
+                plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 sid_user_B",
+                        umo="qq:FriendMessage:3002",
+                        is_private=True,
+                        sender_id="3002",
+                        sender_name="老B",
+                    )
+                )
+            )
+            self.assertIn("已安全绑定", r2)
+            self.assertEqual(plugin._engine.valid_user_session_count(), 2)
+
+            # Two consecutive polls rotate across sid_user_A and sid_user_B
+            await plugin._engine.poll_target("belton#3929")
+            await plugin._engine.poll_target("belton#3929")
+            self.assertEqual(fake_client.used_session_ids[-2:], ["sid_user_A", "sid_user_B"])
+
+            # Now sid_user_A expires (HTTP 401): poll_target must mark A invalid,
+            # send a private tutorial reminder to A, and seamlessly fail over to B!
+            fake_client.invalid_sessions.add("sid_user_A")
+            qid = await plugin._engine.poll_target("belton#3929")
+            self.assertEqual(qid, "q_pool")
+            self.assertEqual(fake_client.used_session_ids[-2:], ["sid_user_A", "sid_user_B"])
+            self.assertTrue(plugin._user_sessions["qq:3001"]["invalid"])
+            self.assertEqual(plugin._engine.valid_user_session_count(), 1)
+            self.assertFalse(plugin._engine.session_invalid)
+
+            # Let scheduled background notification task run
+            await asyncio.sleep(0.05)
+            priv_notices = [
+                (umo, chain.chain[0].text)
+                for umo, chain in ctx.sent
+                if umo == "qq:FriendMessage:3001"
+            ]
+            self.assertEqual(len(priv_notices), 1)
+            self.assertIn("老A", priv_notices[0][1])
+            self.assertIn("已失效", priv_notices[0][1])
+            self.assertIn("F12", priv_notices[0][1])
+
+            # Expired user A trying to subscribe again gets expired tutorial prompt
+            exp_sub = await run_cmd(
+                plugin.cmd_subscribe(
+                    AstrMessageEvent(
+                        "/市集订阅",
+                        umo="qq:GroupMessage:7777",
+                        sender_id="3001",
+                        sender_name="老A",
+                    )
+                )
+            )
+            self.assertIn("已失效", exp_sub)
+            self.assertIn("F12", exp_sub)
+            self.assertNotIn("qq:GroupMessage:7777", plugin._subscriptions)
         finally:
             await plugin.terminate()
 

@@ -36,6 +36,7 @@ LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
 SendNoticeCallback = Callable[[str, str, list[str], bytes | None, str], Awaitable[bool]]
 PersistStateCallback = Callable[[], Awaitable[bool]]
 ConfigGetter = Callable[[str, Any], Any]
+SessionInvalidNotifyCallback = Callable[[str, str], Awaitable[None]]
 
 MAX_NEW_FETCH_PER_CYCLE = 20
 LIVE_MAX_HARD_CAP = 18
@@ -54,6 +55,8 @@ class MarketMonitorEngine:
         state_lock: asyncio.Lock,
         targets: dict[str, WatchTarget],
         subscriptions: dict[str, ChatSubscription],
+        user_sessions: dict[str, dict[str, Any]] | None = None,
+        on_user_session_invalid: SessionInvalidNotifyCallback | None = None,
     ) -> None:
         self.client = client
         self._get_config = get_config
@@ -62,6 +65,10 @@ class MarketMonitorEngine:
         self._state_lock = state_lock
         self.targets = targets
         self.subscriptions = subscriptions
+        self.user_sessions: dict[str, dict[str, Any]] = (
+            user_sessions if user_sessions is not None else {}
+        )
+        self._on_user_session_invalid = on_user_session_invalid
 
         self._poll_task: asyncio.Task[None] | None = None
         self._live_tasks: dict[str, asyncio.Task[None]] = {}
@@ -71,6 +78,8 @@ class MarketMonitorEngine:
 
         self.session_invalid = False
         self._invalid_session_fp = ""
+        self._invalid_admin_fps: set[str] = set()
+        self._rr_session_cursor = 0
         self.last_live_error: str | None = None
         self.runtime_session_id = ""
         self.current_region = "international"
@@ -139,49 +148,154 @@ class MarketMonitorEngine:
         return normalize_region(self._get_config("server_region", "international"))
 
     def set_runtime_session_id(self, raw: str) -> str:
-        """Set or clear a runtime POESESSID saved via private chat command."""
+        """Set or clear a runtime POESESSID saved via WebUI / admin."""
         cleaned = self.sanitize_session_id(raw)
         self.runtime_session_id = cleaned
         if cleaned:
+            self._invalid_admin_fps.discard(self._fingerprint(cleaned))
             self.session_invalid = False
             self._invalid_session_fp = ""
             self.last_live_error = None
         return cleaned
 
-    def _active_session_id(self) -> str:
-        raw_sid = self.runtime_session_id or self._str_cfg("poe2_session_id", "")
-        sid = self.sanitize_session_id(raw_sid)
+    def user_session_status(self, user_key: str) -> tuple[bool, bool]:
+        """Return ``(has_session, is_invalid)`` for a specific QQ user."""
+        entry = self.user_sessions.get(user_key)
+        if not isinstance(entry, dict):
+            return False, False
+        sid = self.sanitize_session_id(str(entry.get("session_id", "") or ""))
         if not sid:
-            self.session_invalid = False
-            self._invalid_session_fp = ""
-            return ""
+            return False, False
         fp = self._fingerprint(sid)
-        if self.session_invalid and self._invalid_session_fp == fp:
-            return ""
-        if self.session_invalid and self._invalid_session_fp != fp:
-            # Admin updated POESESSID in WebUI or via /市集会话 -> clear invalid flag.
+        is_invalid = bool(entry.get("invalid")) and entry.get("invalid_fp") == fp
+        return True, is_invalid
+
+    def valid_user_session_count(self) -> int:
+        count = 0
+        for entry in self.user_sessions.values():
+            if not isinstance(entry, dict):
+                continue
+            sid = self.sanitize_session_id(str(entry.get("session_id", "") or ""))
+            if not sid:
+                continue
+            if entry.get("invalid") and entry.get("invalid_fp") == self._fingerprint(sid):
+                continue
+            count += 1
+        return count
+
+    def _valid_session_pool(self) -> list[str]:
+        """Collect all valid unique POESESSIDs across admin config and bound users."""
+        candidates: list[str] = []
+        for raw_admin in (self.runtime_session_id, self._str_cfg("poe2_session_id", "")):
+            sid = self.sanitize_session_id(raw_admin)
+            if not sid:
+                continue
+            fp = self._fingerprint(sid)
+            if fp in self._invalid_admin_fps:
+                continue
+            if self.session_invalid and self._invalid_session_fp == fp:
+                continue
+            if sid not in candidates:
+                candidates.append(sid)
+
+        for entry in self.user_sessions.values():
+            if not isinstance(entry, dict):
+                continue
+            sid = self.sanitize_session_id(str(entry.get("session_id", "") or ""))
+            if not sid:
+                continue
+            fp = self._fingerprint(sid)
+            if entry.get("invalid") and entry.get("invalid_fp") == fp:
+                continue
+            if sid not in candidates:
+                candidates.append(sid)
+
+        if candidates:
             self.session_invalid = False
-            self._invalid_session_fp = ""
-            self.last_live_error = None
+        return candidates
+
+    def has_any_configured_session(self) -> bool:
+        if self.sanitize_session_id(self.runtime_session_id):
+            return True
+        if self.sanitize_session_id(self._str_cfg("poe2_session_id", "")):
+            return True
+        for entry in self.user_sessions.values():
+            if isinstance(entry, dict) and self.sanitize_session_id(
+                str(entry.get("session_id", "") or "")
+            ):
+                return True
+        return False
+
+    def _active_session_id(self, slot_index: int | None = None) -> str:
+        pool = self._valid_session_pool()
+        if not pool:
+            if not self.has_any_configured_session():
+                self.session_invalid = False
+                self._invalid_session_fp = ""
+            return ""
+        if slot_index is not None:
+            return pool[slot_index % len(pool)]
+        sid = pool[self._rr_session_cursor % len(pool)]
+        self._rr_session_cursor = (self._rr_session_cursor + 1) % max(1, len(pool))
         return sid
 
     def _mark_session_invalid(self, session_id: str, reason: str = "") -> None:
         if not session_id:
             return
-        self.session_invalid = True
-        self._invalid_session_fp = self._fingerprint(session_id)
-        if self.configured_region() == "cn":
-            self.last_live_error = (
-                reason or "国服 POESESSID 已失效（HTTP 401/403），轮询与实时监控已暂停"
-            )
-            LOGGER.warning("国服 POESESSID 鉴权失效，已暂停监控，等待重新配置。")
+        fp = self._fingerprint(session_id)
+        matched_user_notifies: list[tuple[str, str]] = []
+
+        # 1. Check user session pool entries
+        for entry in self.user_sessions.values():
+            if not isinstance(entry, dict):
+                continue
+            sid = self.sanitize_session_id(str(entry.get("session_id", "") or ""))
+            if sid and self._fingerprint(sid) == fp:
+                already_marked = bool(entry.get("invalid")) and entry.get("invalid_fp") == fp
+                entry["invalid"] = True
+                entry["invalid_fp"] = fp
+                if not already_marked:
+                    private_umo = str(entry.get("private_umo", "") or "").strip()
+                    owner_name = str(entry.get("owner_name", "") or "群友").strip()
+                    if private_umo:
+                        matched_user_notifies.append((private_umo, owner_name))
+
+        # 2. Check admin / WebUI sessions
+        for raw_admin in (self.runtime_session_id, self._str_cfg("poe2_session_id", "")):
+            sid = self.sanitize_session_id(raw_admin)
+            if sid and self._fingerprint(sid) == fp:
+                self._invalid_admin_fps.add(fp)
+
+        # Schedule async persistence & private user notification without blocking sync caller
+        if matched_user_notifies:
+            try:
+                asyncio.create_task(self._persist_state())
+                if callable(self._on_user_session_invalid):
+                    for private_umo, owner_name in matched_user_notifies:
+                        asyncio.create_task(
+                            self._on_user_session_invalid(private_umo, owner_name)
+                        )
+            except RuntimeError:
+                pass
+
+        # Only mark global session_invalid when NO healthy session remains in pool
+        if not self._valid_session_pool():
+            self.session_invalid = True
+            self._invalid_session_fp = fp
+            if self.configured_region() == "cn":
+                self.last_live_error = (
+                    reason or "国服 POESESSID 已全部失效（HTTP 401/403），轮询与实时监控已暂停"
+                )
+                LOGGER.warning("国服 POESESSID 鉴权失效，已暂停监控，等待重新配置。")
+            else:
+                self.last_live_error = (
+                    reason or "POESESSID 鉴权失效（HTTP 401/403），已回退免登录轮询"
+                )
+                LOGGER.warning(
+                    "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
+                )
         else:
-            self.last_live_error = (
-                reason or "POESESSID 鉴权失效（HTTP 401/403），已回退免登录轮询"
-            )
-            LOGGER.warning(
-                "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
-            )
+            LOGGER.warning("会话池中一个 POESESSID 已失效，已自动切换其他有效会话继续运行。")
 
     def start(self) -> None:
         if self._poll_task is None or self._poll_task.done():
@@ -248,10 +362,12 @@ class MarketMonitorEngine:
                     continue
 
                 region = self.configured_region()
-
-                if region == "cn" and not self._active_session_id():
+                require_session = region == "cn" or self._bool_cfg(
+                    "require_user_session", True
+                )
+                if require_session and not self._valid_session_pool():
                     await self._stop_all_live_workers()
-                    await asyncio.sleep(20.0)
+                    await asyncio.sleep(15.0)
                     continue
 
                 await self._reconcile_live_workers(ctx.league)
@@ -261,7 +377,7 @@ class MarketMonitorEngine:
                     await asyncio.sleep(15.0)
                     continue
 
-                cycle_seconds = self._int_cfg("poll_interval_seconds", 180, 30, 3600)
+                cycle_seconds = self._int_cfg("poll_interval_seconds", 60, 30, 3600)
                 pacing = max(2.5, cycle_seconds / max(1, len(poll_keys)))
 
                 for key in poll_keys:
@@ -317,9 +433,9 @@ class MarketMonitorEngine:
             pass
 
     async def _reconcile_live_workers(self, league: str) -> None:
-        """Start/stop WebSocket live-search workers for priority and auto-promoted targets."""
+        """Start/stop WebSocket live-search workers when explicitly enabled."""
         session_id = self._active_session_id()
-        live_enabled = self._bool_cfg("live_search_enabled", True)
+        live_enabled = self._bool_cfg("live_search_enabled", False)
         if not session_id or not live_enabled:
             await self._stop_all_live_workers()
             return
@@ -504,23 +620,47 @@ class MarketMonitorEngine:
                 baseline_ready = target.baseline_ready and not league_changed
                 seen_set = set() if league_changed else set(target.seen_ids)
 
-            session_id = self._active_session_id()
-            try:
-                query_id, item_ids, _total = await self.client.search_account_listings(
-                    ctx.league,
-                    account_name,
-                    session_id=session_id,
-                )
-            except SessionAuthError as exc:
-                if session_id:
-                    self._mark_session_invalid(session_id, str(exc))
-                await self._record_target_error(target_key, str(exc))
-                return ""
-            except RateLimitHitError as exc:
-                await self._record_target_error(target_key, str(exc))
-                return ""
-            except TradeApiError as exc:
-                await self._record_target_error(target_key, str(exc))
+            allow_anon = (ctx.region != "cn") and (
+                not self._bool_cfg("require_user_session", True)
+            )
+            query_id = ""
+            item_ids: list[str] = []
+            session_id = ""
+            search_ok = False
+            max_attempts = max(2, min(5, len(self._valid_session_pool()) + 1))
+            for _attempt in range(max_attempts):
+                session_id = self._active_session_id()
+                if not session_id and not allow_anon:
+                    await self._record_target_error(
+                        target_key,
+                        "尚无可用的 POESESSID，请私聊机器人发送 /市集会话 <POESESSID> 绑定后再轮询。",
+                    )
+                    return ""
+                try:
+                    query_id, item_ids, _total = (
+                        await self.client.search_account_listings(
+                            ctx.league,
+                            account_name,
+                            session_id=session_id,
+                            allow_anonymous_fallback=allow_anon,
+                        )
+                    )
+                    search_ok = True
+                    break
+                except SessionAuthError as exc:
+                    if session_id:
+                        self._mark_session_invalid(session_id, str(exc))
+                        if self._valid_session_pool():
+                            continue
+                    await self._record_target_error(target_key, str(exc))
+                    return ""
+                except RateLimitHitError as exc:
+                    await self._record_target_error(target_key, str(exc))
+                    return ""
+                except TradeApiError as exc:
+                    await self._record_target_error(target_key, str(exc))
+                    return ""
+            if not search_ok:
                 return ""
 
             if not baseline_ready:

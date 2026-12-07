@@ -241,7 +241,10 @@ def format_status_panel(
     active_live_keys: set[str],
     has_session: bool,
     session_invalid: bool,
-    live_enabled: bool,
+    valid_session_count: int = 0,
+    user_session_count: int = 0,
+    require_user_session: bool = True,
+    live_enabled: bool = False,
     live_max_accounts: int = 10,
     live_error: str | None = None,
     poll_interval_seconds: int,
@@ -256,23 +259,21 @@ def format_status_panel(
     enabled_targets = [t for t in targets if t.enabled]
     live_capacity = min(len(enabled_targets), max(1, live_max_accounts))
 
-    if session_invalid:
-        session_text = (
-            "已失效（国服监控已暂停，请私聊发送 /市集会话 <POESESSID> 更新）"
-            if is_cn
-            else "已失效（已自动降级为免登录轮询）"
+    if valid_session_count > 0:
+        live_part = (
+            f"，WebSocket 在线 {len(active_live_keys)}/{live_capacity}"
+            if live_enabled
+            else "，后台使用 POESESSID 持续轮询"
         )
+        session_text = (
+            f"🟢 有效会话 {valid_session_count} 个（群友绑定 {user_session_count} 个{live_part}）"
+        )
+    elif session_invalid:
+        session_text = "🔴 会话池已全部失效（请私聊机器人发送 /市集会话 <POESESSID> 更新）"
     elif has_session:
-        session_text = (
-            f"已配置（实时监听 {'开启' if live_enabled else '关闭'}，"
-            f"在线 {len(active_live_keys)}/{live_capacity}）"
-        )
+        session_text = "🟡 已配置会话（等待验证）"
     else:
-        session_text = (
-            "未配置（国服必须填写 POESESSID 才能查询和监控）"
-            if is_cn
-            else "未配置（当前使用免登录轮询模式；填写 POESESSID 可自动开启秒级实时监听）"
-        )
+        session_text = "🔴 未绑定 POESESSID（私聊机器人发送 /市集会话 <POESESSID> 或 /市集教程）"
 
     rate_parts: list[str] = []
     if rates.divine_in_exalted > 0:
@@ -285,31 +286,24 @@ def format_status_panel(
         else ("未设置（可在插件设置填写 cn_divine_exalted_rate）" if is_cn else "暂未获取")
     )
 
-    # Build instant push diagnostics so users immediately see why notifications might not fire.
     diag_warnings: list[str] = []
     if not monitor_enabled:
         diag_warnings.append("插件总开关 monitor_enabled 未开启")
-    if is_cn and not has_session:
-        diag_warnings.append("国服市集必须配置 POESESSID（在 WebUI 填写或私聊发送 /市集会话 <POESESSID>）")
+    if (is_cn or require_user_session) and valid_session_count == 0:
+        diag_warnings.append("尚无有效 POESESSID（请私聊机器人发送 /市集会话 <POESESSID> 或 /市集教程）")
     if not enabled_targets:
         diag_warnings.append("尚未添加任何监控目标（发送 /市集添加）")
     if chat_sub is None:
-        diag_warnings.append("当前群/私聊尚未订阅（请发送 /市集订阅）")
+        diag_warnings.append("当前群/私聊尚未订阅（先私聊绑定 POESESSID，再发送 /市集订阅）")
     if not league:
         diag_warnings.append("未能识别当前赛季（请检查网络配置）")
-    if has_session and session_invalid:
-        diag_warnings.append(
-            "国服 POESESSID 已失效，监控已暂停"
-            if is_cn
-            else "POESESSID 已失效，实时推送已暂停（轮询仍可用）"
-        )
 
     if diag_warnings:
         diag_text = "⚠ " + "；".join(diag_warnings)
     elif active_live_keys:
-        diag_text = f"🟢 实时监听正常（{len(active_live_keys)} 人 WebSocket 在线，有新上架将秒级推送）"
+        diag_text = f"🟢 实时监听正常（{len(active_live_keys)} 人 WebSocket 在线，有效会话 {valid_session_count} 个）"
     else:
-        diag_text = f"🟢 轮询监控正常（每轮约 {poll_interval_seconds} 秒检查新上架）"
+        diag_text = f"🟢 POESESSID 持续轮询中（有效会话 {valid_session_count} 个，周期约 {poll_interval_seconds} 秒）"
 
     targets_by_key = {t.key: t for t in targets}
     lines = [
@@ -320,14 +314,15 @@ def format_status_panel(
         f"当前赛季：{league or '识别失败'}",
         f"参考汇率：{rate_text}",
         f"监控名单：启用 {len(enabled_targets)} / 共 {len(targets)} 人",
-        f"会话与实时：{session_text}",
+        f"POESESSID 会话池：{session_text}",
+        f"订阅要求绑定 POESESSID：{'开启（未绑定自动发教程）' if require_user_session else '关闭'}",
         f"轮询目标周期：{poll_interval_seconds} 秒（自动遵循限流头错峰执行）",
         f"搜索限流状态：{rate_limit_search}",
         f"详情限流状态：{rate_limit_fetch}",
         f"当前对话订阅：{format_subscription_summary(chat_sub, targets_by_key)}",
     ]
     if live_error:
-        lines.append(f"实时连接提示：{live_error}")
+        lines.append(f"会话/连接提示：{live_error}")
     if league_error:
         lines.append(f"赛季识别告警：{league_error}")
     return "\n".join(lines)

@@ -271,7 +271,7 @@
       <div class="stat-sub" id="statGroups">分组：-</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">WebSocket 实时在线</div>
+      <div class="stat-label" id="statLiveLabel">POESESSID 轮询会话池</div>
       <div class="stat-val" id="statLive">-</div>
       <div class="stat-sub" id="statSession">会话：-</div>
     </div>
@@ -701,7 +701,15 @@ async function loadOverview() {
   document.getElementById('topSub').textContent = `${d.region_label} · ${d.server_base}`;
   document.getElementById('badgeRegion').textContent = `区服：${d.region_label}`;
   document.getElementById('badgeLeague').textContent = `赛季：${d.league || '未识别'}`;
-  document.getElementById('badgeLive').textContent = `实时在线：${d.active_live_count}/${Math.min(d.enabled_targets, d.live_max_accounts)}`;
+  const validPool = Number(d.valid_session_count || 0);
+  const userSids = Number(d.user_session_count || 0);
+  if (d.live_enabled) {
+    document.getElementById('badgeLive').textContent = `实时在线：${d.active_live_count}/${Math.min(d.enabled_targets, d.live_max_accounts)}`;
+  } else {
+    document.getElementById('badgeLive').textContent = validPool > 0
+      ? `POESESSID 轮询中（${validPool} 会话）`
+      : '等待绑定 POESESSID';
+  }
 
   const warnEl = document.getElementById('warnBanner');
   if (d.warnings && d.warnings.length) {
@@ -713,10 +721,18 @@ async function loadOverview() {
 
   document.getElementById('statTargets').textContent = `${d.enabled_targets} / ${d.total_targets}`;
   document.getElementById('statGroups').textContent = d.groups.length ? `分组：${d.groups.join('、')}` : '暂无分组';
-  document.getElementById('statLive').textContent = `${d.active_live_count} 人`;
+  if (d.live_enabled) {
+    document.getElementById('statLiveLabel').textContent = 'WebSocket 实时 / 会话池';
+    document.getElementById('statLive').textContent = `${d.active_live_count} 在线 · ${validPool} 会话`;
+  } else {
+    document.getElementById('statLiveLabel').textContent = 'POESESSID 轮询会话池';
+    document.getElementById('statLive').textContent = `${validPool} 个有效`;
+  }
   document.getElementById('statSession').textContent = d.session_invalid
-    ? '会话已失效（请更新）'
-    : (d.has_session ? `POESESSID 已配置（${d.session_source === 'runtime' ? '私聊/后台' : 'WebUI'}）` : '未配置 POESESSID');
+    ? '会话池已全部失效（请私聊或后台更新）'
+    : (validPool > 0
+      ? `用户私聊绑定 ${userSids} 个 · 持续轮询`
+      : (d.require_user_session ? '等待群友私聊 /市集会话 绑定' : '未配置 POESESSID'));
   document.getElementById('statRate').textContent = d.rates.divine_in_exalted > 0 ? `1 D ≈ ${d.rates.divine_in_exalted} E` : '暂无汇率';
   document.getElementById('statChaosRate').textContent = d.rates.divine_in_chaos > 0 ? `1 D ≈ ${d.rates.divine_in_chaos} C` : (d.region === 'cn' ? '国服可在配置填参考汇率' : '-');
   document.getElementById('statSubs').textContent = `${d.total_subscriptions} 个会话`;
@@ -726,10 +742,12 @@ async function loadOverview() {
     ['监控总开关', d.monitor_enabled ? '<span class="pill green">运行中</span>' : '<span class="pill red">未开启（在 AstrBot 插件设置开启）</span>'],
     ['当前区服与域名', `${esc(d.region_label)}（${esc(d.server_base)}）`],
     ['当前赛季', esc(d.league || '识别失败')],
-    ['轮询目标周期', `${d.poll_interval_seconds} 秒（自动遵循限流头错峰）`],
+    ['订阅强制绑定 POESESSID', d.require_user_session ? '<span class="pill green">已开启（订阅前发送 F12 教程）</span>' : '<span class="pill">未强制</span>'],
+    ['POESESSID 会话池', validPool > 0 ? `<span class="pill green">有效 ${validPool} 个（用户私聊绑定 ${userSids} 个）</span>` : '<span class="pill red">暂无有效会话</span>'],
+    ['轮询目标周期', `${d.poll_interval_seconds} 秒（使用 POESESSID 持续错峰轮询）`],
     ['搜索限流状态', esc(d.rate_limit_search)],
     ['详情限流状态', esc(d.rate_limit_fetch)],
-    ['实时连接状态', d.live_error ? `<span style="color:var(--red)">${esc(d.live_error)}</span>` : `在线 ${d.active_live_count} 人`],
+    ['实时连接模式', d.live_enabled ? (d.live_error ? `<span style="color:var(--red)">${esc(d.live_error)}</span>` : `在线 ${d.active_live_count} 人`) : '已关闭（默认使用 POESESSID 持续轮询）'],
   ];
   if (d.league_error) sysRows.push(['赛季识别告警', `<span style="color:var(--red)">${esc(d.league_error)}</span>`]);
   document.getElementById('systemDetails').innerHTML = sysRows

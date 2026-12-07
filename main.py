@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+from datetime import datetime
 import logging
 from typing import Any
 
@@ -51,13 +52,14 @@ LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch")
 KV_TARGETS_KEY = "market_watch_targets"
 KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
 KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
+KV_USER_SESSIONS_KEY = "market_watch_user_sessions"
 
 
 @register(
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.6.2",
+    "1.7.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -69,12 +71,13 @@ class Poe2MarketWatchPlugin(Star):
         self._state_loaded = False
         self._targets: dict[str, WatchTarget] = {}
         self._subscriptions: dict[str, ChatSubscription] = {}
+        self._user_sessions: dict[str, dict[str, Any]] = {}
 
         self._rate_limiter = TradeRateLimiter()
         self._client = Poe2TradeClient(
             rate_limiter=self._rate_limiter,
             user_agent=str(
-                config.get("user_agent", "AstrBotPoE2MarketWatch/1.4.0") or ""
+                config.get("user_agent", "AstrBotPoE2MarketWatch/1.7.0") or ""
             ),
             proxy_url=str(config.get("proxy_url", "") or ""),
             region=normalize_region(config.get("server_region", "international")),
@@ -87,6 +90,8 @@ class Poe2MarketWatchPlugin(Star):
             state_lock=self._state_lock,
             targets=self._targets,
             subscriptions=self._subscriptions,
+            user_sessions=self._user_sessions,
+            on_user_session_invalid=self._notify_user_session_invalid,
         )
         self._admin_service = MarketAdminService(self)
         self._astrbot_web_api_count = register_astrbot_web_apis(
@@ -142,6 +147,23 @@ class Poe2MarketWatchPlugin(Star):
                 if isinstance(saved_sid, str) and saved_sid.strip():
                     self._engine.set_runtime_session_id(saved_sid)
 
+                saved_user_sids = await self.get_kv_data(KV_USER_SESSIONS_KEY, {})
+                if isinstance(saved_user_sids, dict):
+                    for uk, row in saved_user_sids.items():
+                        if isinstance(uk, str) and uk.strip() and isinstance(row, dict):
+                            sid = self._engine.sanitize_session_id(
+                                str(row.get("session_id", "") or "")
+                            )
+                            if sid:
+                                self._user_sessions[uk.strip()] = {
+                                    "session_id": sid,
+                                    "owner_name": str(row.get("owner_name", "") or "群友")[:40],
+                                    "private_umo": str(row.get("private_umo", "") or "").strip(),
+                                    "invalid": bool(row.get("invalid", False)),
+                                    "invalid_fp": str(row.get("invalid_fp", "") or "").strip(),
+                                    "updated_at": str(row.get("updated_at", "") or ""),
+                                }
+
                 changed = self._merge_preset_targets_locked()
                 if changed:
                     await self._save_state_locked()
@@ -184,6 +206,7 @@ class Poe2MarketWatchPlugin(Star):
             subs_payload = {umo: s.to_dict() for umo, s in self._subscriptions.items()}
             await self.put_kv_data(KV_TARGETS_KEY, targets_payload)
             await self.put_kv_data(KV_SUBSCRIPTIONS_KEY, subs_payload)
+            await self.put_kv_data(KV_USER_SESSIONS_KEY, self._user_sessions)
         except Exception:
             LOGGER.exception("保存 PoE2 市集监控持久化数据失败")
             return False
@@ -323,6 +346,84 @@ class Poe2MarketWatchPlugin(Star):
         return str(getattr(event, "unified_msg_origin", "") or "").strip()
 
     @staticmethod
+    def _user_key(event: AstrMessageEvent) -> str:
+        get_pid = getattr(event, "get_platform_id", None)
+        get_sid = getattr(event, "get_sender_id", None)
+        pid = str(get_pid() or "").strip() if callable(get_pid) else ""
+        sid = str(get_sid() or "").strip() if callable(get_sid) else ""
+        if pid and sid:
+            return f"{pid}:{sid}"
+        if sid:
+            return f"user:{sid}"
+        umo = str(getattr(event, "unified_msg_origin", "") or "").strip()
+        return f"umo:{umo}" if umo else ""
+
+    @staticmethod
+    def _sender_name(event: AstrMessageEvent) -> str:
+        get_name = getattr(event, "get_sender_name", None)
+        if callable(get_name):
+            try:
+                name = str(get_name() or "").strip()
+                if name:
+                    return " ".join(name.split())[:40]
+            except Exception:
+                pass
+        return "群友"
+
+    def _require_user_session(self) -> bool:
+        val = self._get_config("require_user_session", True)
+        if isinstance(val, str):
+            return val.strip().casefold() in {"1", "true", "yes", "on", "是"}
+        return bool(val)
+
+    @staticmethod
+    def _poesessid_tutorial(region: str, *, expired: bool = False) -> str:
+        is_cn = normalize_region(region) == "cn"
+        site_url = (
+            "https://poe.game.qq.com/trade2"
+            if is_cn
+            else "https://www.pathofexile.com"
+        )
+        cookie_host = (
+            "https://poe.game.qq.com"
+            if is_cn
+            else "https://www.pathofexile.com"
+        )
+        srv = "国服" if is_cn else "国际服"
+        intro = (
+            f"⚠ 你之前绑定的{srv} POESESSID 已失效，需要重新提供后再继续订阅与轮询："
+            if expired
+            else f"🔑 订阅前请先绑定你自己的{srv} POESESSID（后台会使用 POESESSID 持续稳定轮询市集）："
+        )
+        return (
+            f"{intro}\n\n"
+            "📌 获取 POESESSID 教程（电脑浏览器 30 秒搞定）：\n"
+            f"1. 使用 Chrome / Edge 浏览器打开并登录：{site_url}\n"
+            "2. 按键盘 F12 打开开发者工具，点顶部「Application / 应用程序」（若没看到可点右上角 >> 展开）\n"
+            f"3. 在左侧栏展开「Cookies」→ 点击「{cookie_host}」\n"
+            "4. 在右侧列表中找到名称为 POESESSID 的一行，双击复制它的「Value / 值」\n"
+            "5. 【重要】切回 QQ，**私聊机器人**发送：\n"
+            "   /市集会话 <粘贴你的POESESSID>\n"
+            "6. 绑定成功后，回到本群再次发送 /市集订阅 即可开启上架通知！\n\n"
+            "🛡 安全提示：POESESSID 等同账号登录凭据，严禁发在群聊中！请务必私聊发送；随时可私聊发送 /市集会话 清除 删除自己的副本。"
+        )
+
+    async def _notify_user_session_invalid(
+        self, private_umo: str, owner_name: str
+    ) -> None:
+        if not private_umo:
+            return
+        region = self._engine.configured_region()
+        msg = (
+            f"{owner_name} 你好，你的 PoE2 POESESSID 已被官网拒绝（已过期或已登出）。\n"
+            + self._poesessid_tutorial(region, expired=True)
+        )
+        try:
+            await self.context.send_message(private_umo, MessageChain([Plain(msg)]))
+        except Exception:
+            LOGGER.warning("私聊提醒用户 POESESSID 失效失败：%s", private_umo)
+
+    @staticmethod
     def _command_argument(event: AstrMessageEvent) -> str:
         try:
             raw = str(event.get_message_str() or "")
@@ -397,6 +498,8 @@ class Poe2MarketWatchPlugin(Star):
             "• /市集删除 <账号或别名>\n"
             "• /市集列表 [分组名] ：按分组查看全部监控对象\n\n"
             "【群聊/私聊订阅与过滤】\n"
+            "• /市集会话 <POESESSID> ：【仅限私聊】绑定你的 POESESSID（订阅前必做，后台持续用于 POESESSID 轮询）\n"
+            "• /市集教程 ：查看如何获取 POESESSID 的详细步骤\n"
             "• /市集订阅 [全部 | 分组:分组名 | 账号或别名] [min=1d/50e/0]\n"
             "  示例：/市集订阅 全部 min=1d\n"
             "  示例：/市集订阅 分组:热门主播\n"
@@ -406,9 +509,8 @@ class Poe2MarketWatchPlugin(Star):
             "• /商查 <别名或账号#编号> [数量] ：快捷实时查询任意玩家/主播市集上架（发卡片图）\n"
             "• /市集最近 <账号或别名> [数量] ：查看某主播最近上架物品\n"
             "• /市集立即检查 <账号或别名> ：手动拉取一次该账号上架\n"
-            "• /市集会话 <POESESSID> ：仅限私聊，快速更新国服/国际服 POESESSID\n"
-            "• /市集后台 ：查看内置 Web 管理后台状态与访问地址\n"
-            "• /市集状态 ：查看区服、推送诊断、赛季、汇率、限流状态与本群订阅"
+            "• /市集后台 ：查看 AstrBot 侧边栏后台状态\n"
+            "• /市集状态 ：查看区服、推送诊断、会话池、赛季、汇率与本群订阅"
         )
 
     @filter.command("市集添加")
@@ -634,12 +736,24 @@ class Poe2MarketWatchPlugin(Star):
 
     @filter.command("市集订阅")
     async def cmd_subscribe(self, event: AstrMessageEvent):
-        """将当前 QQ 群或私聊订阅 PoE2 市集上架通知。"""
+        """将当前 QQ 群或私聊订阅 PoE2 市集上架通知（要求先私聊绑定 POESESSID）。"""
         await self._ensure_state_loaded()
         umo = self._current_umo(event)
         if not umo:
             yield event.plain_result("无法识别当前会话，订阅失败。")
             return
+
+        if self._require_user_session():
+            user_key = self._user_key(event)
+            has_sid, is_invalid = self._engine.user_session_status(user_key)
+            if not has_sid or is_invalid:
+                yield event.plain_result(
+                    self._poesessid_tutorial(
+                        self._engine.configured_region(), expired=is_invalid
+                    )
+                )
+                return
+
         arg = self._command_argument(event)
         tokens = arg.split() if arg else []
 
@@ -826,41 +940,81 @@ class Poe2MarketWatchPlugin(Star):
             lines.append("可选独立端口后台：未开启（直接使用 AstrBot 左侧边栏即可，无需额外端口）")
         yield event.plain_result("\n".join(lines))
 
+    @filter.command("市集教程")
+    async def cmd_tutorial(self, event: AstrMessageEvent):
+        """查看如何获取并私聊绑定 POESESSID 的详细教程。"""
+        yield event.plain_result(
+            self._poesessid_tutorial(self._engine.configured_region())
+        )
+
     @filter.command("市集会话")
     async def cmd_set_session(self, event: AstrMessageEvent):
-        """仅限私聊：设置或刷新国服/国际服 POESESSID（免进 WebUI）。"""
+        """仅限私聊：绑定或更新用户自己的 POESESSID（供后台持续轮询使用）。"""
         is_private = getattr(event, "is_private_chat", None)
         if callable(is_private) and not is_private():
             yield event.plain_result(
-                "⚠ 为保护账号安全，/市集会话 仅限私聊机器人使用！若已发到群聊请立即撤回并重新登录市集刷新 Cookie。"
+                "⚠ 为保护账号安全，/市集会话 仅限【私聊机器人】发送！\n"
+                "若你已误发到群聊，请立即撤回消息并在官网重新登录以使旧 Cookie 失效。\n\n"
+                + self._poesessid_tutorial(self._engine.configured_region())
             )
             return
-        if not self._can_manage(event):
-            yield event.plain_result("当前插件已开启仅管理员可修改全局设置。")
-            return
+
         await self._ensure_state_loaded()
+        user_key = self._user_key(event)
+        if not user_key:
+            yield event.plain_result("无法识别你的 QQ 账号，POESESSID 未保存。")
+            return
+
         arg = self._command_argument(event)
         if not arg:
             yield event.plain_result(
-                "格式：/市集会话 <POESESSID>（支持直接粘贴 POESESSID=xxx；传 /市集会话 清除 可清除私聊会话并回退 WebUI 配置）"
+                self._poesessid_tutorial(self._engine.configured_region())
             )
             return
+
         if arg.strip().casefold() in {"clear", "清除", "清空", "delete"}:
-            self._engine.set_runtime_session_id("")
-            await self.put_kv_data(KV_RUNTIME_SESSION_KEY, "")
+            async with self._state_lock:
+                existed = self._user_sessions.pop(user_key, None) is not None
+                await self._save_state_locked()
             self._engine.trigger_reconcile()
-            yield event.plain_result("✅ 已清除通过私聊设置的 POESESSID（若 WebUI 已填写则改用 WebUI 配置）。")
+            if existed:
+                yield event.plain_result(
+                    "✅ 已清除你保存在本插件中的 POESESSID（这不会使官网已登录状态失效）。"
+                )
+            else:
+                yield event.plain_result("当前没有保存你的个人 POESESSID。")
             return
 
-        cleaned = self._engine.set_runtime_session_id(arg)
+        cleaned = self._engine.sanitize_session_id(arg)
         if not cleaned:
-            yield event.plain_result("POESESSID 格式无效，请复制浏览器 Cookie 中 POESESSID 的值后重试。")
+            yield event.plain_result(
+                "POESESSID 格式无效，请检查是否完整复制了 Value 字段。\n\n"
+                + self._poesessid_tutorial(self._engine.configured_region())
+            )
             return
-        await self.put_kv_data(KV_RUNTIME_SESSION_KEY, cleaned)
+
+        async with self._state_lock:
+            self._user_sessions[user_key] = {
+                "session_id": cleaned,
+                "owner_name": self._sender_name(event),
+                "private_umo": self._current_umo(event),
+                "invalid": False,
+                "invalid_fp": "",
+                "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            }
+            ok = await self._save_state_locked()
+        if not ok:
+            yield event.plain_result("保存 POESESSID 失败，请稍后重试。")
+            return
+
+        self._engine.session_invalid = False
+        self._engine.last_live_error = None
         self._engine.trigger_reconcile()
         srv = region_label(self._engine.configured_region())
         yield event.plain_result(
-            f"✅ 已保存{srv} POESESSID（不会在日志或群聊输出），已自动重新触发监控与实时监听。"
+            f"✅ 你的{srv} POESESSID 已安全绑定（绝不会输出到日志或群聊），后台已启用 POESESSID 持续轮询！\n"
+            "现在请回到需要接收通知的 QQ 群发送：/市集订阅\n"
+            "（如需指定门槛或分组可发：/市集订阅 全部 min=1d 或 /市集订阅 分组:做装大佬）"
         )
 
     @filter.command("商查")
@@ -1179,13 +1333,11 @@ class Poe2MarketWatchPlugin(Star):
             targets = [copy.deepcopy(t) for t in self._targets.values()]
             chat_sub = copy.deepcopy(self._subscriptions.get(umo))
 
-        poll_interval = int(self._get_config("poll_interval_seconds", 180) or 180)
+        poll_interval = int(self._get_config("poll_interval_seconds", 60) or 60)
         live_max = int(self._get_config("live_search_max_accounts", 10) or 10)
         region = self._engine.configured_region()
-        raw_sid = self._engine.sanitize_session_id(
-            self._engine.runtime_session_id
-            or str(self._get_config("poe2_session_id", "") or "")
-        )
+        pool_count = len(self._engine._valid_session_pool())
+        user_sid_count = self._engine.valid_user_session_count()
         yield event.plain_result(
             format_status_panel(
                 monitor_enabled=bool(self._get_config("monitor_enabled", False)),
@@ -1194,9 +1346,12 @@ class Poe2MarketWatchPlugin(Star):
                 rates=rates,
                 targets=targets,
                 active_live_keys=self._engine.active_live_keys,
-                has_session=bool(raw_sid),
+                has_session=self._engine.has_any_configured_session(),
                 session_invalid=self._engine.session_invalid,
-                live_enabled=bool(self._get_config("live_search_enabled", True)),
+                valid_session_count=pool_count,
+                user_session_count=user_sid_count,
+                require_user_session=self._require_user_session(),
+                live_enabled=bool(self._get_config("live_search_enabled", False)),
                 live_max_accounts=live_max,
                 live_error=self._engine.last_live_error,
                 poll_interval_seconds=max(30, min(3600, poll_interval)),

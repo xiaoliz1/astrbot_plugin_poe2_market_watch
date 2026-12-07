@@ -28,22 +28,29 @@
   },
   "poll_interval_seconds": {
     "type": "int",
-    "description": "轮询目标周期（秒，最低 30 秒）",
-    "default": 180,
-    "hint": "单轮遍历全部轮询账号的目标间隔；插件同时严格解析 GGG 限流响应头自动错峰降速，监控几十人也不会撞封禁。"
+    "description": "POESESSID 轮询目标周期（秒，最低 30 秒）",
+    "default": 60,
+    "hint": "后台持续使用已绑定的 POESESSID 会话池轮询市集，并严格解析官方限流响应头自动错峰，防止 429 封禁。"
+  },
+  "require_user_session": {
+    "type": "bool",
+    "description": "每位用户订阅前必须先私聊提供自己的 POESESSID（未提供自动发送获取教程）",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "开启后，用户在群里发送 /市集订阅 时若尚未私聊绑定 POESESSID，机器人会向其索要并发送详细获取教程；所有已绑定用户的 POESESSID 自动加入后台轮询池。"
   },
   "poe2_session_id": {
     "type": "string",
-    "description": "POESESSID（国服必填；国际服选填，用于开启秒级实时 WebSocket 推送）",
+    "description": "管理员备用 POESESSID（可选；用户也可各自私聊 /市集会话 绑定）",
     "default": "",
     "obvious_hint": true,
-    "hint": "国服从 https://poe.game.qq.com/trade2 登录后按 F12 复制 POESESSID；国际服从 pathofexile.com 获取。也可私聊机器人发送 /市集会话 <POESESSID> 随时刷新。"
+    "hint": "与群友通过私聊 /市集会话 绑定的 POESESSID 共同组成后台持续轮询池；国服从 poe.game.qq.com 获取，国际服从 pathofexile.com 获取。"
   },
   "live_search_enabled": {
     "type": "bool",
-    "description": "配置 POESESSID 时启用 WebSocket 实时推送",
-    "default": true,
-    "hint": "仅对标记为 live 的重点目标生效，其余目标自动走免登录错峰轮询。"
+    "description": "额外启用 WebSocket 实时监听（默认关闭，改用 POESESSID 持续稳定轮询）",
+    "default": false,
+    "hint": "默认关闭以保持后台一直用 POESESSID 稳定轮询；如确需秒级 WebSocket 推送可手动开启。"
   },
   "live_search_max_accounts": {
     "type": "int",

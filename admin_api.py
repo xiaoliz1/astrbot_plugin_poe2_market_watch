@@ -95,27 +95,34 @@ class MarketAdminService:
             groups = sorted({t.group for t in targets if t.group})
 
         monitor_enabled = engine._bool_cfg("monitor_enabled", False)
-        live_enabled = engine._bool_cfg("live_search_enabled", True)
+        live_enabled = engine._bool_cfg("live_search_enabled", False)
         live_max = engine._int_cfg("live_search_max_accounts", 10, 1, 18)
-        poll_interval = engine._int_cfg("poll_interval_seconds", 180, 30, 3600)
+        poll_interval = engine._int_cfg("poll_interval_seconds", 60, 30, 3600)
+        require_user_session = engine._bool_cfg("require_user_session", True)
 
         runtime_sid = bool(engine.runtime_session_id)
         cfg_sid = bool(engine.sanitize_session_id(engine._str_cfg("poe2_session_id", "")))
-        has_session = runtime_sid or cfg_sid
-        session_source = "runtime" if runtime_sid else ("config" if cfg_sid else "none")
+        valid_pool = engine._valid_session_pool()
+        user_sid_count = engine.valid_user_session_count()
+        has_session = engine.has_any_configured_session()
+        session_source = (
+            f"会话池({len(valid_pool)}个有效 / 用户绑定{user_sid_count}个)"
+            if valid_pool
+            else ("runtime" if runtime_sid else ("config" if cfg_sid else "none"))
+        )
         active_live = sorted(engine.active_live_keys)
 
         warnings: list[str] = []
         if not monitor_enabled:
             warnings.append("插件总开关 monitor_enabled 未开启（请在 AstrBot 插件设置中启用）")
-        if region == "cn" and not has_session:
-            warnings.append("国服市集必须配置有效的 POESESSID 才能拉取与监控")
+        if (region == "cn" or require_user_session) and not valid_pool:
+            warnings.append("尚无有效 POESESSID，请私聊机器人发送 /市集会话 <POESESSID> 或在系统页配置")
         if enabled_count == 0:
             warnings.append("尚未添加任何监控目标")
         if not subs:
             warnings.append("尚未有任何 QQ 群/私聊订阅（请在目标 QQ 群发送 /市集订阅）")
-        if has_session and engine.session_invalid:
-            warnings.append("当前 POESESSID 已失效，请在系统页更新")
+        if has_session and engine.session_invalid and not valid_pool:
+            warnings.append("所有已配置的 POESESSID 均已失效，请在系统页或私聊更新")
 
         return {
             "monitor_enabled": monitor_enabled,
@@ -128,8 +135,11 @@ class MarketAdminService:
                 "divine_in_chaos": round(rates.divine_in_chaos, 2),
             },
             "has_session": has_session,
+            "valid_session_count": len(valid_pool),
+            "user_session_count": user_sid_count,
+            "require_user_session": require_user_session,
             "session_source": session_source,
-            "session_invalid": engine.session_invalid,
+            "session_invalid": engine.session_invalid and not valid_pool,
             "live_enabled": live_enabled,
             "live_max_accounts": live_max,
             "active_live_count": len(active_live),
