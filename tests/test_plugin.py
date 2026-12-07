@@ -215,11 +215,13 @@ def _sample_fetch_entry(
                 {
                     "description": "35% increased Movement Speed",
                     "domain": "explicit",
+                    "hash": "stat.explicit.stat_2250533757",
                     "mods": [{"tier": "P1", "level": 82}],
                 },
                 {
                     "description": "+38% to [Resistances|Cold Resistance]",
                     "domain": "explicit",
+                    "hash": "stat.explicit.stat_4220027924",
                     "mods": [{"tier": "S2", "level": 71}],
                 },
                 {
@@ -272,24 +274,50 @@ class RateLimiterTests(unittest.TestCase):
 
 
 class LocalizationAndModelsTests(unittest.TestCase):
-    def test_currency_and_item_localization_preserves_unknown(self) -> None:
+    def test_currency_and_item_localization_simplified_chinese(self) -> None:
         self.assertEqual(currency_name_zh("divine"), "神圣石")
         self.assertEqual(currency_name_zh("exalted"), "崇高石")
         self.assertEqual(currency_name_zh("chaos"), "混沌石")
         self.assertEqual(currency_name_zh("some-new-orb"), "some-new-orb")
 
+        # Unique item -> pure Simplified Chinese
         hh = localize_item_display_name(
             {"name": "Headhunter", "typeLine": "Heavy Belt", "baseType": "Heavy Belt"}
         )
-        self.assertIn("猎首", hh)
-        self.assertIn("Headhunter", hh)
+        self.assertEqual(hh, "猎首 · 重革腰带")
 
-        unknown = localize_item_display_name(
-            {"name": "Glyph Span", "typeLine": "Drakeskin Boots"}
+        # Magic items -> translate clean baseType instead of English affix typeLine
+        staff = localize_item_display_name(
+            {
+                "name": "",
+                "typeLine": "Professor's Pyrophyte Staff of Legerdemain",
+                "baseType": "Pyrophyte Staff",
+            }
         )
-        self.assertEqual(unknown, "Glyph Span Drakeskin Boots")
+        self.assertEqual(staff, "耐火长杖")
 
-    def test_poe2_mod_extraction_handles_dicts_and_markup(self) -> None:
+        robe = localize_item_display_name(
+            {
+                "name": "",
+                "typeLine": "Rapturous Sacramental Robe of the Ice",
+                "baseType": "Sacramental Robe",
+            }
+        )
+        self.assertEqual(robe, "圣礼束衣")
+
+        # Rare item -> Simplified Chinese baseType
+        rare = localize_item_display_name(
+            {"name": "Glyph Span", "typeLine": "Drakeskin Boots", "baseType": "Drakeskin Boots"}
+        )
+        self.assertEqual(rare, "龙皮长靴")
+
+        # Unmapped item -> preserve English fallback
+        unknown = localize_item_display_name(
+            {"name": "", "typeLine": "Mystery Unreleased Base", "baseType": "Mystery Unreleased Base"}
+        )
+        self.assertEqual(unknown, "Mystery Unreleased Base")
+
+    def test_poe2_mod_extraction_translates_to_simplified_chinese(self) -> None:
         self.assertEqual(
             clean_poe2_mod_text("+38% to [Resistances|Cold Resistance] and [Evasion]"),
             "+38% to Cold Resistance and Evasion",
@@ -297,9 +325,51 @@ class LocalizationAndModelsTests(unittest.TestCase):
         entry = _sample_fetch_entry("id1")
         mods = extract_item_mods(entry["item"], max_mods=4)
         self.assertEqual(len(mods), 3)
-        self.assertEqual(mods[0], "[P1] 35% increased Movement Speed")
-        self.assertEqual(mods[1], "[S2] +38% to Cold Resistance")
+        self.assertEqual(mods[0], "[P1] 移动速度提高 35%")
+        self.assertEqual(mods[1], "[S2] 冰霜抗性 +38%")
+        # Without hash -> falls back cleanly to bracket-stripped description
         self.assertEqual(mods[2], "[亵渎] [P4] 58% increased Evasion and Energy Shield")
+
+        # Verify exact screenshot mods from 锦鲤#2050
+        screenshot_item = {
+            "implicitMods": [
+                {
+                    "description": "23% increased [ESRechargeRate|Energy Shield Recharge Rate]",
+                    "domain": "implicit",
+                    "hash": "stat.implicit.stat_2339757871",
+                }
+            ],
+            "explicitMods": [
+                {
+                    "description": "+196 to maximum Life",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_3299347043",
+                    "mods": [{"tier": "P2"}],
+                },
+                {
+                    "description": "113% increased [Spell] Damage",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_2974417149",
+                    "mods": [{"tier": "P5"}],
+                },
+                {
+                    "description": "43% increased Cast Speed",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_2891184298",
+                    "mods": [{"tier": "S3"}],
+                },
+            ],
+        }
+        zh_mods = extract_item_mods(screenshot_item, max_mods=4)
+        self.assertEqual(
+            zh_mods,
+            [
+                "[基底] 能量护盾充能率提高 23%",
+                "[P2] +196 生命上限",
+                "[P5] 法术伤害提高 113%",
+                "[S3] 施法速度提高 43%",
+            ],
+        )
 
     def test_price_threshold_parsing_and_conversion(self) -> None:
         self.assertEqual(parse_price_threshold("1.5d"), (1.5, "divine"))

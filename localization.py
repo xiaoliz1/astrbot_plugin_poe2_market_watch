@@ -60,7 +60,7 @@ CURRENCY_ZH_MAP: dict[str, str] = {
     "fracturingorb": "破裂石",
     "hinekoraslock": "希涅科拉的发丝",
     "cryptickey": "隐秘钥匙",
-    "lesserjewellersorb": "低阶工匠宝石匠宝珠",
+    "lesserjewellersorb": "低阶宝石匠宝珠",
     "greaterjewellersorb": "高阶宝石匠宝珠",
     "perfectjewellersorb": "完美宝石匠宝珠",
     "gcp": "宝石匠的棱镜",
@@ -121,7 +121,7 @@ CURRENCY_CANONICAL_ALIAS: dict[str, str] = {
     "点金石": "alch",
 }
 
-# Common popular PoE2 uniques / high-value items (extendable via item_names_zh.json).
+# Built-in fallback items (supplemented by bundled item_names_zh.json).
 BUILTIN_ITEM_NAMES_ZH: dict[str, str] = {
     "headhunter": "猎首",
     "astramentis": "均衡之符",
@@ -161,23 +161,24 @@ BUILTIN_ITEM_NAMES_ZH: dict[str, str] = {
     "orbofannulment": "剥离石",
     "perfectjewellersorb": "完美宝石匠宝珠",
     "greaterjewellersorb": "高阶宝石匠宝珠",
-    "distilledisolation": "精炼孤立",
-    "distilledsuffering": "精炼苦痛",
-    "distilledfear": "精炼恐惧",
-    "distilleddespair": "精炼绝望",
-    "omenofwhittling": "削切预兆",
-    "omenofsinistralannulment": "左旋剥离预兆",
-    "omenofdextralannulment": "右旋剥离预兆",
-    "omenofsinistralerasure": "左旋抹除预兆",
-    "omenofdextralerasure": "右旋抹除预兆",
-    "omenofamelioration": "改善预兆",
-    "deliriumtablet": "惊悸碑牌",
-    "breachtablet": "裂隙碑牌",
-    "ritualtablet": "祭祀碑牌",
-    "expeditiontablet": "先祖秘藏碑牌",
-    "irradiatedtablet": "辐射碑牌",
-    "overseertablet": "监工碑牌",
+    "deliriumtablet": "惊悸迷雾石板",
+    "breachtablet": "裂隙石板",
+    "ritualtablet": "祭祀石板",
+    "expeditiontablet": "先祖秘藏石板",
+    "irradiatedtablet": "辐射石板",
+    "overseertablet": "监工石板",
 }
+
+# Common item-name prefixes in PoE2 (e.g. quality / special modifiers on baseType).
+ITEM_PREFIX_ZH: tuple[tuple[str, str], ...] = (
+    ("exceptional ", "卓越的"),
+    ("superior ", "精良的"),
+    ("runeforged ", "符文锻造·"),
+    ("foulborn ", "污秽·"),
+    ("sanctified ", "圣化·"),
+    ("corrupted ", "腐化·"),
+    ("mirrored ", "镜化·"),
+)
 
 RARITY_INFO: dict[str, tuple[str, str]] = {
     "unique": ("🟠", "传奇"),
@@ -214,6 +215,7 @@ _BRACKET_SIMPLE_RE = re.compile(r"\[([^\]]+)\]")
 _PRICE_INPUT_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z\u4e00-\u9fff]+)?\s*$"
 )
+_MOD_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
 
 
 def normalize_key(text: str) -> str:
@@ -221,8 +223,8 @@ def normalize_key(text: str) -> str:
     return "".join(ch.casefold() for ch in str(text or "") if ch.isalnum())
 
 
-def load_optional_item_dict(path: Path | None = None) -> dict[str, str]:
-    """Load optional ``item_names_zh.json`` dictionary if present beside the plugin."""
+def load_item_dict(path: Path | None = None) -> dict[str, str]:
+    """Load bundled ``item_names_zh.json`` merged with built-in fallbacks."""
     merged = dict(BUILTIN_ITEM_NAMES_ZH)
     target = path or Path(__file__).with_name("item_names_zh.json")
     if not target.exists():
@@ -230,9 +232,13 @@ def load_optional_item_dict(path: Path | None = None) -> dict[str, str]:
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        LOGGER.warning("读取可选物品词表失败：%s", target)
+        LOGGER.warning("读取简体物品词表失败：%s", target)
         return merged
-    rows = payload.get("items") if isinstance(payload, dict) and isinstance(payload.get("items"), dict) else payload
+    rows = (
+        payload.get("items")
+        if isinstance(payload, dict) and isinstance(payload.get("items"), dict)
+        else payload
+    )
     if isinstance(rows, dict):
         for key, value in rows.items():
             if key and isinstance(value, str) and value.strip():
@@ -240,7 +246,84 @@ def load_optional_item_dict(path: Path | None = None) -> dict[str, str]:
     return merged
 
 
-ITEM_NAMES_ZH: dict[str, str] = load_optional_item_dict()
+def load_stat_templates(path: Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Load bundled ``stat_names_zh.json`` into ``(by_full_id, by_hash_suffix)``."""
+    by_id: dict[str, str] = {}
+    by_hash: dict[str, str] = {}
+    target = path or Path(__file__).with_name("stat_names_zh.json")
+    if not target.exists():
+        return by_id, by_hash
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        LOGGER.warning("读取简体词缀模板表失败：%s", target)
+        return by_id, by_hash
+    rows = (
+        payload.get("stats")
+        if isinstance(payload, dict) and isinstance(payload.get("stats"), dict)
+        else payload
+    )
+    if isinstance(rows, dict):
+        for sid, text in rows.items():
+            if sid and isinstance(text, str) and text.strip():
+                clean_id = str(sid).strip()
+                clean_text = text.strip()
+                by_id[clean_id] = clean_text
+                if "." in clean_id:
+                    by_hash.setdefault(clean_id.split(".", 1)[1], clean_text)
+    return by_id, by_hash
+
+
+ITEM_NAMES_ZH: dict[str, str] = load_item_dict()
+STAT_TEMPLATES_BY_ID, STAT_TEMPLATES_BY_HASH = load_stat_templates()
+
+
+def update_stat_templates(new_stats: dict[str, str]) -> int:
+    """Merge freshly fetched official Simplified Chinese stat templates into memory."""
+    added = 0
+    for sid, text in new_stats.items():
+        if not sid or not isinstance(text, str) or not text.strip():
+            continue
+        clean_id = str(sid).strip()
+        clean_text = text.strip()
+        if STAT_TEMPLATES_BY_ID.get(clean_id) != clean_text:
+            STAT_TEMPLATES_BY_ID[clean_id] = clean_text
+            added += 1
+        if "." in clean_id:
+            suffix = clean_id.split(".", 1)[1]
+            STAT_TEMPLATES_BY_HASH.setdefault(suffix, clean_text)
+    return added
+
+
+def _lookup_item_zh(
+    raw: str, lookup: dict[str, str], *, allow_suffix_match: bool = True
+) -> str:
+    """Look up an English item/base name in Simplified Chinese, handling common prefixes."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    key = normalize_key(text)
+    direct = lookup.get(key) or CURRENCY_ZH_MAP.get(key)
+    if direct:
+        return direct
+
+    lower = text.casefold()
+    for eng_prefix, zh_prefix in ITEM_PREFIX_ZH:
+        if lower.startswith(eng_prefix):
+            rest = text[len(eng_prefix) :].strip()
+            rest_zh = lookup.get(normalize_key(rest))
+            if rest_zh:
+                return f"{zh_prefix}{rest_zh}"
+
+    if allow_suffix_match:
+        # Fallback for multi-word bases with an unrecognized modifier prefix (e.g. "Runeforged Secured Wraps").
+        words = text.split()
+        for start in range(1, len(words)):
+            candidate = " ".join(words[start:])
+            found = lookup.get(normalize_key(candidate))
+            if found:
+                return found
+    return ""
 
 
 def currency_name_zh(currency: str) -> str:
@@ -283,36 +366,36 @@ def listing_method_zh(method: str | None) -> str:
 def localize_item_display_name(
     item: dict[str, Any], custom_dict: dict[str, str] | None = None
 ) -> str:
-    """Build a readable Simplified Chinese item name, always preserving unknown originals."""
+    """Render a clean Simplified Chinese item name (fallback to English only when unmapped)."""
     lookup = custom_dict if custom_dict is not None else ITEM_NAMES_ZH
     name = str(item.get("name", "") or "").strip()
     type_line = str(item.get("typeLine", "") or "").strip()
     base_type = str(item.get("baseType", "") or "").strip()
 
-    # Exact unique / combined lookup first.
-    if name and type_line:
-        combined_zh = lookup.get(normalize_key(f"{name}{type_line}"))
-        if combined_zh:
-            return f"{combined_zh} ({name} {type_line})"
-        name_zh = lookup.get(normalize_key(name))
-        base_zh = lookup.get(normalize_key(type_line)) or lookup.get(
-            normalize_key(base_type)
+    # 1. Unique / named items (both name and base/typeLine present).
+    if name:
+        combined_zh = _lookup_item_zh(
+            f"{name} {base_type or type_line}", lookup, allow_suffix_match=False
         )
+        if combined_zh:
+            return combined_zh
+        name_zh = _lookup_item_zh(name, lookup, allow_suffix_match=False)
+        base_zh = _lookup_item_zh(base_type, lookup) or _lookup_item_zh(type_line, lookup)
         if name_zh and base_zh and name_zh != base_zh:
-            return f"{name_zh} · {base_zh} ({name})"
+            return f"{name_zh} · {base_zh}"
         if name_zh:
-            return f"{name_zh} ({name} {type_line})"
+            return name_zh
         if base_zh:
-            return f"{name} · {base_zh} ({type_line})"
-        return f"{name} {type_line}"
+            # Rare items have randomly generated English names; show the Simplified Chinese base!
+            return base_zh
+        return f"{name} {type_line}".strip()
 
-    primary = name or type_line or base_type
-    if not primary:
-        return "未知物品"
-    zh = lookup.get(normalize_key(primary)) or CURRENCY_ZH_MAP.get(normalize_key(primary))
-    if zh and zh.casefold() != primary.casefold():
-        return f"{zh} ({primary})"
-    return primary
+    # 2. Magic / Normal / Currency / Gem / Tablet items (name is empty).
+    # Prefer baseType first because magic typeLine includes English affix names!
+    base_zh = _lookup_item_zh(base_type, lookup) or _lookup_item_zh(type_line, lookup)
+    if base_zh:
+        return base_zh
+    return base_type or type_line or "未知物品"
 
 
 def clean_poe2_mod_text(text: str) -> str:
@@ -322,8 +405,84 @@ def clean_poe2_mod_text(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _fill_zh_stat_template(template: str, english_desc: str) -> str | None:
+    """Fill numeric ``#`` placeholders in an official Simplified Chinese stat template."""
+    tpl = template.strip()
+    if not tpl:
+        return None
+    placeholder_count = tpl.count("#")
+    if placeholder_count == 0:
+        return tpl
+
+    numbers = _MOD_NUMBER_RE.findall(english_desc)
+    if len(numbers) != placeholder_count:
+        return None
+
+    low_en = english_desc.casefold()
+    # Handle negative polarity wording when GGG uses an "increased" stat ID for "reduced".
+    if ("reduced" in low_en or "less " in low_en) and "降低" not in tpl and "减少" not in tpl:
+        if "提高" in tpl:
+            tpl = tpl.replace("提高", "降低")
+        elif "增加" in tpl:
+            tpl = tpl.replace("增加", "减少")
+
+    out = tpl
+    for num in numbers:
+        idx = out.find("#")
+        if idx < 0:
+            break
+        # Avoid producing "++40" when the template already has "+#".
+        val = num
+        if idx > 0 and out[idx - 1] == "+" and val.startswith("+"):
+            val = val[1:]
+        elif idx > 0 and out[idx - 1] == "-" and val.startswith("-"):
+            val = val[1:]
+        out = out[:idx] + val + out[idx + 1 :]
+
+    if "#" in out:
+        return None
+    return " ".join(out.split())
+
+
+def translate_mod_entry(
+    entry: dict[str, Any] | str,
+    *,
+    by_id: dict[str, str] | None = None,
+    by_hash: dict[str, str] | None = None,
+) -> str:
+    """Translate a PoE2 mod entry to Simplified Chinese via its official stat hash."""
+    if isinstance(entry, str):
+        return clean_poe2_mod_text(entry)
+
+    raw_desc = str(entry.get("description") or entry.get("text") or "")
+    cleaned_en = clean_poe2_mod_text(raw_desc)
+    raw_hash = str(entry.get("hash") or "").strip()
+    if not raw_hash:
+        return cleaned_en
+
+    stat_id = raw_hash[5:] if raw_hash.startswith("stat.") else raw_hash
+    id_map = by_id if by_id is not None else STAT_TEMPLATES_BY_ID
+    hash_map = by_hash if by_hash is not None else STAT_TEMPLATES_BY_HASH
+
+    template = id_map.get(stat_id)
+    if not template and "." in stat_id:
+        suffix = stat_id.split(".", 1)[1]
+        domain = str(entry.get("domain") or "").strip()
+        if domain:
+            template = id_map.get(f"{domain}.{suffix}")
+        if not template:
+            template = hash_map.get(suffix)
+
+    if template:
+        rendered = _fill_zh_stat_template(template, cleaned_en)
+        if rendered:
+            return rendered
+
+    return cleaned_en
+
+
 def extract_item_mods(item: dict[str, Any], max_mods: int = 4) -> list[str]:
-    """Extract concise mod lines from a PoE2 item, supporting both str and dict entries."""
+    """Extract concise Simplified Chinese mod lines from a fetched PoE2 item."""
     if max_mods <= 0:
         return []
 
@@ -348,10 +507,7 @@ def extract_item_mods(item: dict[str, Any], max_mods: int = 4) -> list[str]:
                 return results
             tier_tag = ""
             extra_prefix = prefix
-            if isinstance(entry, str):
-                raw_desc = entry
-            elif isinstance(entry, dict):
-                raw_desc = str(entry.get("description") or entry.get("text") or "")
+            if isinstance(entry, dict):
                 flags = entry.get("flags")
                 if isinstance(flags, dict) and flags.get("desecrated") and not extra_prefix:
                     extra_prefix = "亵渎"
@@ -366,10 +522,12 @@ def extract_item_mods(item: dict[str, Any], max_mods: int = 4) -> list[str]:
                     ]
                     if tiers:
                         tier_tag = f"[{'/'.join(tiers[:2])}] "
+                desc = translate_mod_entry(entry)
+            elif isinstance(entry, str):
+                desc = translate_mod_entry(entry)
             else:
                 continue
 
-            desc = clean_poe2_mod_text(raw_desc)
             if not desc or desc in seen_texts:
                 continue
             seen_texts.add(desc)

@@ -44,7 +44,7 @@ KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.0.0",
+    "1.1.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -729,7 +729,9 @@ class Poe2MarketWatchPlugin(Star):
 
         try:
             ctx = await self._engine.refresh_league()
-            query_id = await self._engine.poll_target(target_key, ctx=ctx)
+            query_id = await self._engine.poll_target(
+                target_key, ctx=ctx, refresh_recent=True
+            )
         except TradeApiError as exc:
             yield event.plain_result(f"检查 {display} 失败：{exc}")
             return

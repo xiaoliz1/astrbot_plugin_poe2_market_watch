@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from .localization import ExchangeRates
+from .localization import ExchangeRates, update_stat_templates
 from .rate_limiter import TradeRateLimiter
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.client")
@@ -23,9 +23,11 @@ POE2_FETCH_URL = f"{POE2_TRADE_BASE}/api/trade2/fetch/{{ids}}?query={{query}}"
 POE2_LEAGUES_URL = f"{POE2_TRADE_BASE}/api/trade2/data/leagues"
 POE2_LIVE_WS_URL = "wss://www.pathofexile.com/api/trade2/live/poe2/{league}/{query}"
 POE2SCOUT_LEAGUES_URL = "https://api.poe2scout.com/poe2/Leagues"
+POE2_CN_STATS_URL = "https://poe.game.qq.com/api/trade2/data/stats"
 
 FETCH_BATCH_SIZE = 10
 LEAGUE_CACHE_TTL = 600.0
+CN_STATS_CACHE_TTL = 86400.0
 SCOUT_MAX_BYTES = 2_000_000
 
 
@@ -115,6 +117,7 @@ class Poe2TradeClient:
         self._league_lock = asyncio.Lock()
         self._league_cache: LeagueContext | None = None
         self._league_cache_expires = 0.0
+        self._cn_stats_expires = 0.0
         self.last_league_error: str | None = None
 
     def update_network_config(self, user_agent: str, proxy_url: str) -> None:
@@ -144,6 +147,45 @@ class Poe2TradeClient:
 
     def _proxy_kwargs(self) -> dict[str, Any]:
         return {"proxy": self._proxy_url} if self._proxy_url else {}
+
+    async def refresh_zh_stats_if_needed(self) -> None:
+        """Silently refresh official Simplified Chinese mod templates once per 24h."""
+        now = time.monotonic()
+        if now < self._cn_stats_expires:
+            return
+        self._cn_stats_expires = now + 3600.0
+        try:
+            session = await self._ensure_session()
+            async with session.get(
+                POE2_CN_STATS_URL,
+                headers=self._base_headers(),
+            ) as resp:
+                if resp.status != 200:
+                    return
+                payload = await resp.json(content_type=None)
+            rows = payload.get("result") if isinstance(payload, dict) else None
+            if not isinstance(rows, list):
+                return
+            fresh: dict[str, str] = {}
+            for grp in rows:
+                if not isinstance(grp, dict):
+                    continue
+                for entry in grp.get("entries", []):
+                    if not isinstance(entry, dict):
+                        continue
+                    sid = str(entry.get("id", "") or "").strip()
+                    txt = str(entry.get("text", "") or "").strip()
+                    if sid and txt:
+                        fresh[sid] = txt
+            if fresh:
+                updated = update_stat_templates(fresh)
+                self._cn_stats_expires = time.monotonic() + CN_STATS_CACHE_TTL
+                if updated:
+                    LOGGER.info("已更新官方简体中文词缀模板 %d 条。", updated)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOGGER.debug("在线刷新简体词缀模板失败（继续使用内置词表）：%s", str(exc)[:120])
 
     async def resolve_league_context(
         self, league_override: str = "", force_refresh: bool = False

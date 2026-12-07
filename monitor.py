@@ -154,9 +154,12 @@ class MarketMonitorEngine:
 
     async def refresh_league(self, force: bool = False) -> LeagueContext:
         self.client.update_network_config(
-            user_agent=self._str_cfg("user_agent", "AstrBotPoE2MarketWatch/1.0.0"),
+            user_agent=self._str_cfg("user_agent", "AstrBotPoE2MarketWatch/1.1.0"),
             proxy_url=self._str_cfg("proxy_url", ""),
         )
+        refresh_stats = getattr(self.client, "refresh_zh_stats_if_needed", None)
+        if callable(refresh_stats):
+            await refresh_stats()
         ctx = await self.client.resolve_league_context(
             league_override=self._str_cfg("league_override", ""),
             force_refresh=force,
@@ -384,6 +387,7 @@ class MarketMonitorEngine:
         *,
         ctx: LeagueContext | None = None,
         source_mode: str = "poll",
+        refresh_recent: bool = False,
     ) -> str:
         """Poll one target account once. Returns ``query_id`` on success else ``""``."""
         if ctx is None:
@@ -440,6 +444,25 @@ class MarketMonitorEngine:
 
             unseen_ids = [item_id for item_id in item_ids if item_id not in seen_set]
             if not unseen_ids:
+                if refresh_recent and item_ids and query_id:
+                    try:
+                        refreshed_entries = await self.client.fetch_listings(
+                            query_id,
+                            item_ids[:6],
+                            session_id=session_id,
+                            max_items=6,
+                        )
+                    except TradeApiError:
+                        refreshed_entries = []
+                    if refreshed_entries:
+                        await self._refresh_recent_cache(
+                            target_key=target_key,
+                            league=ctx.league,
+                            rates=ctx.rates,
+                            query_id=query_id,
+                            raw_entries=refreshed_entries,
+                        )
+                        return query_id
                 await self._record_target_checked(
                     target_key, league=ctx.league, query_id=query_id
                 )
@@ -490,6 +513,46 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            await self._persist_state()
+
+    async def _refresh_recent_cache(
+        self,
+        *,
+        target_key: str,
+        league: str,
+        rates: ExchangeRates,
+        query_id: str,
+        raw_entries: list[dict[str, Any]],
+    ) -> None:
+        """Refresh cached recent listings (e.g. after manual check or localization upgrade)."""
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        async with self._state_lock:
+            target = self.targets.get(target_key)
+            if target is None:
+                return
+            target.league_name = league
+            if query_id:
+                target.last_query_id = query_id
+            target.last_checked_at = now_iso
+            target.last_error = None
+            normalized = [
+                item
+                for entry in raw_entries
+                if (
+                    item := normalize_fetched_listing(
+                        entry,
+                        target=target,
+                        league=league,
+                        query_id=query_id,
+                        rates=rates,
+                        max_mods=max_mods,
+                    )
+                )
+                is not None
+            ]
+            if normalized:
+                target.recent_listings = normalized[:RECENT_LISTINGS_LIMIT]
             await self._persist_state()
 
     async def _commit_baseline(
