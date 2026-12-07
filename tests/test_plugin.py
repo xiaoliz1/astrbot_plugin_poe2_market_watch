@@ -1,0 +1,617 @@
+"""Unit and integration tests for astrbot_plugin_poe2_market_watch."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import types
+import unittest
+from pathlib import Path
+from typing import Any
+
+# Ensure plugin parent directory is importable as a package.
+PLUGIN_DIR = Path(__file__).resolve().parent.parent
+if str(PLUGIN_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_DIR.parent))
+
+
+def _install_optional_stubs() -> None:
+    """Stub aiohttp and astrbot when running tests outside AstrBot runtime."""
+    if "aiohttp" not in sys.modules:
+        aiohttp_mod = types.ModuleType("aiohttp")
+
+        class _WSMsgType:
+            TEXT = 1
+            CLOSED = 2
+            CLOSING = 3
+            ERROR = 4
+
+        class _WSServerHandshakeError(Exception):
+            def __init__(self, status: int = 403) -> None:
+                super().__init__(f"WS {status}")
+                self.status = status
+
+        class _ClientTimeout:
+            def __init__(self, total: float = 30) -> None:
+                self.total = total
+
+        class _ClientSession:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                self.closed = False
+
+            async def close(self) -> None:
+                self.closed = True
+
+        aiohttp_mod.WSMsgType = _WSMsgType
+        aiohttp_mod.WSServerHandshakeError = _WSServerHandshakeError
+        aiohttp_mod.ClientTimeout = _ClientTimeout
+        aiohttp_mod.ClientSession = _ClientSession
+        sys.modules["aiohttp"] = aiohttp_mod
+
+    if "astrbot" not in sys.modules:
+        astrbot = types.ModuleType("astrbot")
+        api = types.ModuleType("astrbot.api")
+        event_mod = types.ModuleType("astrbot.api.event")
+        comp_mod = types.ModuleType("astrbot.api.message_components")
+        star_mod = types.ModuleType("astrbot.api.star")
+
+        class AstrBotConfig(dict):
+            pass
+
+        class Plain:
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+        class Image:
+            def __init__(self, url: str) -> None:
+                self.url = url
+
+            @classmethod
+            def fromURL(cls, url: str) -> "Image":
+                return cls(url)
+
+        class MessageChain:
+            def __init__(self, chain: list[Any]) -> None:
+                self.chain = chain
+
+        class AstrMessageEvent:
+            def __init__(
+                self,
+                message: str,
+                umo: str = "qq:GroupMessage:10001",
+                is_admin: bool = True,
+            ) -> None:
+                self._message = message
+                self.unified_msg_origin = umo
+                self._is_admin = is_admin
+
+            def get_message_str(self) -> str:
+                return self._message
+
+            def is_admin(self) -> bool:
+                return self._is_admin
+
+            def plain_result(self, text: str) -> str:
+                return text
+
+        class _Filter:
+            @staticmethod
+            def command(_name: str):
+                def decorator(fn):
+                    return fn
+
+                return decorator
+
+        class Context:
+            def __init__(self) -> None:
+                self.sent: list[tuple[str, MessageChain]] = []
+
+            async def send_message(self, umo: str, chain: MessageChain) -> bool:
+                self.sent.append((umo, chain))
+                return True
+
+        class Star:
+            def __init__(self, context: Context) -> None:
+                self.context = context
+                self._kv: dict[str, Any] = {}
+
+            async def get_kv_data(self, key: str, default: Any = None) -> Any:
+                return self._kv.get(key, default)
+
+            async def put_kv_data(self, key: str, value: Any) -> None:
+                self._kv[key] = value
+
+        def register(*_args: Any, **_kwargs: Any):
+            def decorator(cls):
+                return cls
+
+            return decorator
+
+        api.AstrBotConfig = AstrBotConfig
+        event_mod.AstrMessageEvent = AstrMessageEvent
+        event_mod.MessageChain = MessageChain
+        event_mod.filter = _Filter
+        comp_mod.Plain = Plain
+        comp_mod.Image = Image
+        star_mod.Context = Context
+        star_mod.Star = Star
+        star_mod.register = register
+
+        sys.modules["astrbot"] = astrbot
+        sys.modules["astrbot.api"] = api
+        sys.modules["astrbot.api.event"] = event_mod
+        sys.modules["astrbot.api.message_components"] = comp_mod
+        sys.modules["astrbot.api.star"] = star_mod
+
+
+_install_optional_stubs()
+
+from astrbot.api import AstrBotConfig  # noqa: E402
+from astrbot.api.event import AstrMessageEvent  # noqa: E402
+from astrbot.api.star import Context  # noqa: E402
+
+from astrbot_plugin_poe2_market_watch.formatter import (  # noqa: E402
+    format_listing_notification,
+    format_target_list,
+)
+from astrbot_plugin_poe2_market_watch.localization import (  # noqa: E402
+    ExchangeRates,
+    clean_poe2_mod_text,
+    currency_name_zh,
+    extract_item_mods,
+    localize_item_display_name,
+    parse_price_threshold,
+)
+from astrbot_plugin_poe2_market_watch.main import Poe2MarketWatchPlugin  # noqa: E402
+from astrbot_plugin_poe2_market_watch.models import (  # noqa: E402
+    ChatSubscription,
+    WatchTarget,
+    listing_meets_threshold,
+    normalize_fetched_listing,
+    parse_bulk_targets,
+    parse_target_line,
+)
+from astrbot_plugin_poe2_market_watch.monitor import MarketMonitorEngine  # noqa: E402
+from astrbot_plugin_poe2_market_watch.poe2_client import (  # noqa: E402
+    LeagueContext,
+    SessionAuthError,
+)
+from astrbot_plugin_poe2_market_watch.rate_limiter import (  # noqa: E402
+    TradeRateLimiter,
+    parse_rate_limit_header,
+)
+
+
+def _sample_fetch_entry(
+    listing_id: str,
+    *,
+    account: str = "Fubgun#1234",
+    name: str = "Glyph Span",
+    type_line: str = "Drakeskin Boots",
+    rarity: str = "Rare",
+    amount: float = 5,
+    currency: str = "divine",
+    indexed: str = "2026-12-07T05:37:02Z",
+) -> dict[str, Any]:
+    return {
+        "id": listing_id,
+        "listing": {
+            "method": "psapi",
+            "indexed": indexed,
+            "price": {"type": "~b/o", "amount": amount, "currency": currency},
+            "fee": 12000,
+            "account": {"name": account, "lastCharacterName": "FubZoom"},
+        },
+        "item": {
+            "id": listing_id,
+            "name": name,
+            "typeLine": type_line,
+            "baseType": type_line,
+            "rarity": rarity,
+            "ilvl": 83,
+            "corrupted": True,
+            "icon": "https://web.poecdn.com/gen/image/sample.png",
+            "explicitMods": [
+                {
+                    "description": "35% increased Movement Speed",
+                    "domain": "explicit",
+                    "mods": [{"tier": "P1", "level": 82}],
+                },
+                {
+                    "description": "+38% to [Resistances|Cold Resistance]",
+                    "domain": "explicit",
+                    "mods": [{"tier": "S2", "level": 71}],
+                },
+                {
+                    "description": "58% increased [Evasion] and [EnergyShield|Energy Shield]",
+                    "flags": {"desecrated": True},
+                    "mods": [{"tier": "P4", "level": 46}],
+                },
+            ],
+        },
+    }
+
+
+class RateLimiterTests(unittest.TestCase):
+    def test_parse_ggg_headers_and_compute_wait(self) -> None:
+        specs = parse_rate_limit_header("5:10:60,15:60:300,30:300:1800")
+        self.assertEqual(len(specs), 3)
+        self.assertEqual(specs[2], (30, 300.0, 1800.0))
+
+        limiter = TradeRateLimiter(safety_margin_seconds=1.0)
+        backoff = limiter.update_from_headers(
+            "search",
+            {
+                "X-Rate-Limit-Rules": "ip",
+                "X-Rate-Limit-Ip": "5:10:60,30:300:1800",
+                "X-Rate-Limit-Ip-State": "4:10:0,28:300:0",
+            },
+            status_code=200,
+            now=1000.0,
+        )
+        self.assertEqual(backoff, 0.0)
+        # At 4/4 effective hits on 10s window -> must wait!
+        wait = limiter.compute_wait_seconds("search", now=1001.0)
+        self.assertGreater(wait, 0.0)
+
+    def test_retry_after_and_penalty_enforced(self) -> None:
+        limiter = TradeRateLimiter(safety_margin_seconds=1.0)
+        backoff = limiter.update_from_headers(
+            "search",
+            {
+                "X-Rate-Limit-Ip": "5:10:60",
+                "X-Rate-Limit-Ip-State": "6:10:60",
+                "Retry-After": "45",
+            },
+            status_code=429,
+            now=500.0,
+        )
+        self.assertGreaterEqual(backoff, 61.0)
+        wait = limiter.compute_wait_seconds("search", now=510.0)
+        self.assertGreaterEqual(wait, 50.0)
+
+
+class LocalizationAndModelsTests(unittest.TestCase):
+    def test_currency_and_item_localization_preserves_unknown(self) -> None:
+        self.assertEqual(currency_name_zh("divine"), "神圣石")
+        self.assertEqual(currency_name_zh("exalted"), "崇高石")
+        self.assertEqual(currency_name_zh("chaos"), "混沌石")
+        self.assertEqual(currency_name_zh("some-new-orb"), "some-new-orb")
+
+        hh = localize_item_display_name(
+            {"name": "Headhunter", "typeLine": "Heavy Belt", "baseType": "Heavy Belt"}
+        )
+        self.assertIn("猎首", hh)
+        self.assertIn("Headhunter", hh)
+
+        unknown = localize_item_display_name(
+            {"name": "Glyph Span", "typeLine": "Drakeskin Boots"}
+        )
+        self.assertEqual(unknown, "Glyph Span Drakeskin Boots")
+
+    def test_poe2_mod_extraction_handles_dicts_and_markup(self) -> None:
+        self.assertEqual(
+            clean_poe2_mod_text("+38% to [Resistances|Cold Resistance] and [Evasion]"),
+            "+38% to Cold Resistance and Evasion",
+        )
+        entry = _sample_fetch_entry("id1")
+        mods = extract_item_mods(entry["item"], max_mods=4)
+        self.assertEqual(len(mods), 3)
+        self.assertEqual(mods[0], "[P1] 35% increased Movement Speed")
+        self.assertEqual(mods[1], "[S2] +38% to Cold Resistance")
+        self.assertEqual(mods[2], "[亵渎] [P4] 58% increased Evasion and Energy Shield")
+
+    def test_price_threshold_parsing_and_conversion(self) -> None:
+        self.assertEqual(parse_price_threshold("1.5d"), (1.5, "divine"))
+        self.assertEqual(parse_price_threshold("50e"), (50.0, "exalted"))
+        self.assertEqual(parse_price_threshold("20混沌"), (20.0, "chaos"))
+        self.assertEqual(parse_price_threshold("0"), (0.0, "divine"))
+
+        rates = ExchangeRates(divine_in_exalted=400.0, divine_in_chaos=10.0)
+        target = WatchTarget(account="Fubgun#1234", alias="Fubgun", group="热门主播")
+        cheap = normalize_fetched_listing(
+            _sample_fetch_entry("cheap1", amount=100, currency="exalted"),
+            target=target,
+            league="Forbidden Rites",
+            query_id="q1",
+            rates=rates,
+        )
+        expensive = normalize_fetched_listing(
+            _sample_fetch_entry("exp1", amount=600, currency="exalted"),
+            target=target,
+            league="Forbidden Rites",
+            query_id="q1",
+            rates=rates,
+        )
+        assert cheap is not None and expensive is not None
+        self.assertFalse(listing_meets_threshold(cheap, 1.0, "divine", rates))
+        self.assertTrue(listing_meets_threshold(expensive, 1.0, "divine", rates))
+        self.assertTrue(listing_meets_threshold(cheap, 50.0, "exalted", rates))
+
+    def test_bulk_target_parsing(self) -> None:
+        raw = """
+        # comment line
+        Fubgun#1234 | Fubgun | 热门主播 | 2d | live
+        Ruetoo#5678, 猫哥, 热门主播, 50e
+        Ben#9999 Ben 竞速大佬
+        """
+        targets = parse_bulk_targets(raw)
+        self.assertEqual(len(targets), 3)
+        by_key = {t.key: t for t in targets}
+        self.assertTrue(by_key["fubgun#1234"].live)
+        self.assertEqual(by_key["fubgun#1234"].alias, "Fubgun")
+        self.assertEqual(by_key["fubgun#1234"].group, "热门主播")
+        self.assertEqual(by_key["fubgun#1234"].min_price_amount, 2.0)
+        self.assertEqual(by_key["ruetoo#5678"].min_price_amount, 50.0)
+        self.assertEqual(by_key["ruetoo#5678"].min_price_currency, "exalted")
+        self.assertEqual(by_key["ben#9999"].group, "竞速大佬")
+
+
+class FakeTradeClient:
+    """In-memory fake PoE2 Trade2 client for deterministic monitor tests."""
+
+    def __init__(self) -> None:
+        self.search_results: dict[str, tuple[str, list[str]]] = {}
+        self.fetch_db: dict[str, dict[str, Any]] = {}
+        self.live_batches: list[list[str]] = []
+        self.raise_ws_auth = False
+        self.last_league_error: str | None = None
+
+    def update_network_config(self, user_agent: str, proxy_url: str) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+    async def resolve_league_context(
+        self, league_override: str = "", force_refresh: bool = False
+    ) -> LeagueContext:
+        return LeagueContext(
+            league=league_override or "Forbidden Rites",
+            rates=ExchangeRates(divine_in_exalted=400.0, divine_in_chaos=10.0),
+        )
+
+    async def search_account_listings(
+        self, league: str, account_name: str, **_kwargs: Any
+    ) -> tuple[str, list[str], int]:
+        qid, ids = self.search_results.get(account_name.casefold(), ("q_empty", []))
+        return qid, list(ids), len(ids)
+
+    async def fetch_listings(
+        self, query_id: str, item_ids: list[str], **_kwargs: Any
+    ) -> list[dict[str, Any]]:
+        return [self.fetch_db[i] for i in item_ids if i in self.fetch_db]
+
+    async def stream_live_ids(
+        self, league: str, query_id: str, session_id: str
+    ):
+        if self.raise_ws_auth:
+            raise SessionAuthError("401", status_code=401)
+        for batch in self.live_batches:
+            yield batch
+
+
+class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
+    async def test_baseline_then_new_listing_and_price_filtering(self) -> None:
+        client = FakeTradeClient()
+        old_item = _sample_fetch_entry("old_1", amount=10, currency="divine")
+        cheap_new = _sample_fetch_entry("new_cheap", amount=20, currency="exalted")
+        big_new = _sample_fetch_entry(
+            "new_big",
+            name="Headhunter",
+            type_line="Heavy Belt",
+            rarity="Unique",
+            amount=80,
+            currency="divine",
+        )
+        client.fetch_db = {
+            "old_1": old_item,
+            "new_cheap": cheap_new,
+            "new_big": big_new,
+        }
+        client.search_results["fubgun#1234"] = ("q_fub", ["old_1"])
+
+        target = WatchTarget(account="Fubgun#1234", alias="Fubgun", group="热门主播")
+        targets = {target.key: target}
+        subs = {
+            "qq:GroupMessage:111": ChatSubscription(
+                umo="qq:GroupMessage:111",
+                subscribe_all=True,
+                min_price_amount=0.0,
+            ),
+            "qq:GroupMessage:222": ChatSubscription(
+                umo="qq:GroupMessage:222",
+                subscribe_all=False,
+                groups=["热门主播"],
+                min_price_amount=1.0,
+                min_price_currency="divine",
+            ),
+            "qq:GroupMessage:333": ChatSubscription(
+                umo="qq:GroupMessage:333",
+                subscribe_all=False,
+                groups=["其他分组"],
+            ),
+        }
+
+        sent_messages: list[tuple[str, str, list[str]]] = []
+
+        async def fake_send(umo: str, text: str, images: list[str]) -> bool:
+            sent_messages.append((umo, text, images))
+            return True
+
+        async def fake_persist() -> bool:
+            return True
+
+        cfg = {
+            "monitor_enabled": True,
+            "show_item_mods": True,
+            "max_mods_per_item": 4,
+            "max_details_per_notice": 4,
+            "send_item_images": True,
+        }
+        engine = MarketMonitorEngine(
+            client=client,  # type: ignore[arg-type]
+            get_config=lambda k, d=None: cfg.get(k, d),
+            send_notice=fake_send,
+            persist_state=fake_persist,
+            state_lock=asyncio.Lock(),
+            targets=targets,
+            subscriptions=subs,
+        )
+
+        # 1st poll: baseline only -> ZERO QQ notifications!
+        await engine.poll_target(target.key)
+        self.assertTrue(target.baseline_ready)
+        self.assertEqual(len(sent_messages), 0)
+        self.assertEqual(len(target.recent_listings), 1)
+
+        # 2nd poll: two new items appear (one cheap 20e, one expensive 80d)
+        client.search_results["fubgun#1234"] = (
+            "q_fub2",
+            ["new_big", "new_cheap", "old_1"],
+        )
+        await engine.poll_target(target.key)
+
+        by_umo = {umo: (text, imgs) for umo, text, imgs in sent_messages}
+        # Group 111 (no price filter) receives BOTH items.
+        self.assertIn("qq:GroupMessage:111", by_umo)
+        self.assertIn("新上架 2 件物品", by_umo["qq:GroupMessage:111"][0])
+        self.assertIn("猎首", by_umo["qq:GroupMessage:111"][0])
+        self.assertIn("市集直达：https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/q_fub2", by_umo["qq:GroupMessage:111"][0])
+        self.assertEqual(len(by_umo["qq:GroupMessage:111"][1]), 2)
+
+        # Group 222 (>= 1 divine) receives ONLY Headhunter (80d), NOT 20e boots!
+        self.assertIn("qq:GroupMessage:222", by_umo)
+        self.assertIn("新上架 1 件物品", by_umo["qq:GroupMessage:222"][0])
+        self.assertIn("猎首", by_umo["qq:GroupMessage:222"][0])
+        self.assertNotIn("20 崇高石", by_umo["qq:GroupMessage:222"][0])
+
+        # Group 333 (different group) receives NOTHING.
+        self.assertNotIn("qq:GroupMessage:333", by_umo)
+
+        # 3rd poll with same IDs -> ZERO duplicate notifications!
+        sent_messages.clear()
+        await engine.poll_target(target.key)
+        self.assertEqual(len(sent_messages), 0)
+
+    async def test_live_websocket_dedup_and_401_fallback(self) -> None:
+        client = FakeTradeClient()
+        live_item = _sample_fetch_entry("live_99", amount=15, currency="divine")
+        client.fetch_db = {"live_99": live_item}
+        client.search_results["fubgun#1234"] = ("q_live", [])
+
+        target = WatchTarget(
+            account="Fubgun#1234", alias="Fubgun", group="热门主播", live=True
+        )
+        targets = {target.key: target}
+        subs = {"qq:GroupMessage:111": ChatSubscription(umo="qq:GroupMessage:111")}
+        sent: list[str] = []
+
+        async def fake_send(umo: str, text: str, _images: list[str]) -> bool:
+            sent.append(text)
+            return True
+
+        async def fake_persist() -> bool:
+            return True
+
+        cfg = {"monitor_enabled": True, "poe2_session_id": "secret_sess_123"}
+        engine = MarketMonitorEngine(
+            client=client,  # type: ignore[arg-type]
+            get_config=lambda k, d=None: cfg.get(k, d),
+            send_notice=fake_send,
+            persist_state=fake_persist,
+            state_lock=asyncio.Lock(),
+            targets=targets,
+            subscriptions=subs,
+        )
+
+        # Establish baseline
+        await engine.poll_target(target.key)
+        ctx = await engine.refresh_league()
+        # Simulate live WebSocket push
+        await engine._handle_live_ids(target.key, "q_live", ["live_99"], ctx=ctx)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("⚡实时", sent[0])
+
+        # Subsequent poll seeing the same ID must NOT re-notify
+        client.search_results["fubgun#1234"] = ("q_live", ["live_99"])
+        await engine.poll_target(target.key)
+        self.assertEqual(len(sent), 1)
+
+        # Simulate expired POESESSID
+        engine._mark_session_invalid("secret_sess_123")
+        self.assertTrue(engine.session_invalid)
+        self.assertEqual(engine._active_session_id(), "")
+
+    async def test_plugin_qq_commands_flow(self) -> None:
+        ctx = Context()
+        cfg = AstrBotConfig(
+            {
+                "monitor_enabled": False,
+                "preset_targets": "Zizaran#1111 | Ziz | 国际主播 | 1d",
+            }
+        )
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        try:
+            await plugin._ensure_state_loaded()
+            # Preset merged automatically
+            self.assertIn("zizaran#1111", plugin._targets)
+
+            async def run_cmd(coro_gen) -> str:
+                out = []
+                async for item in coro_gen:
+                    out.append(str(item))
+                return "\n".join(out)
+
+            # Bulk add
+            res = await run_cmd(
+                plugin.cmd_bulk_add(
+                    AstrMessageEvent(
+                        "/市集批量添加\nFubgun#1234 | Fubgun | 热门主播 | 2d | live\nRuetoo#5678 | 猫哥 | 热门主播 | 50e"
+                    )
+                )
+            )
+            self.assertIn("新增 2 人", res)
+
+            # List filtered by group
+            lst = await run_cmd(plugin.cmd_list_targets(AstrMessageEvent("/市集列表 热门主播")))
+            self.assertIn("Fubgun", lst)
+            self.assertIn("猫哥", lst)
+            self.assertNotIn("Ziz", lst)
+
+            # Subscribe group + threshold
+            sub_res = await run_cmd(
+                plugin.cmd_subscribe(AstrMessageEvent("/市集订阅 分组:热门主播 min=1d"))
+            )
+            self.assertIn("热门主播", sub_res)
+            self.assertIn("1 神圣石", sub_res)
+
+            # Adjust threshold
+            th_res = await run_cmd(
+                plugin.cmd_set_threshold(AstrMessageEvent("/市集门槛 80e"))
+            )
+            self.assertIn("80 崇高石", th_res)
+
+            # Edit by alias
+            edit_res = await run_cmd(
+                plugin.cmd_edit_target(
+                    AstrMessageEvent("/市集编辑 猫哥 group=做装大佬 live=on min=3d")
+                )
+            )
+            self.assertIn("做装大佬", edit_res)
+            self.assertTrue(plugin._targets["ruetoo#5678"].live)
+
+            # Remove by alias
+            del_res = await run_cmd(plugin.cmd_remove_target(AstrMessageEvent("/市集删除 猫哥")))
+            self.assertIn("已移除", del_res)
+            self.assertNotIn("ruetoo#5678", plugin._targets)
+
+            # Unsubscribe
+            unsub_res = await run_cmd(plugin.cmd_unsubscribe(AstrMessageEvent("/市集退订")))
+            self.assertIn("已取消", unsub_res)
+        finally:
+            await plugin.terminate()
+
+
+if __name__ == "__main__":
+    unittest.main()

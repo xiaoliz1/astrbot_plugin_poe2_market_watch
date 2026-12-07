@@ -1,0 +1,91 @@
+{
+  "monitor_enabled": {
+    "type": "bool",
+    "description": "启用市集上架监控与 QQ 推送",
+    "default": false,
+    "obvious_hint": true,
+    "hint": "开启后才会轮询/监听市集；每个账号首次检查仅建立基线，不会刷屏补发历史在售物品。"
+  },
+  "league_override": {
+    "type": "string",
+    "description": "手动指定赛季名（留空自动识别）",
+    "default": "",
+    "hint": "留空时自动从 Poe2Scout 与官网 API 识别当前赛季并同步神圣/崇高/混沌石汇率。"
+  },
+  "poll_interval_seconds": {
+    "type": "int",
+    "description": "轮询目标周期（秒，最低 30 秒）",
+    "default": 180,
+    "hint": "单轮遍历全部轮询账号的目标间隔；插件同时严格解析 GGG 限流响应头自动错峰降速，监控几十人也不会撞封禁。"
+  },
+  "poe2_session_id": {
+    "type": "string",
+    "description": "可选 POESESSID（用于开启重点主播实时 WebSocket 推送）",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "不填也能免登录轮询；填写后可对标记为 live 的目标启用秒级实时推送。若失效会自动降级为免登录轮询，不会中断监控。"
+  },
+  "live_search_enabled": {
+    "type": "bool",
+    "description": "配置 POESESSID 时启用 WebSocket 实时推送",
+    "default": true,
+    "hint": "仅对标记为 live 的重点目标生效，其余目标自动走免登录错峰轮询。"
+  },
+  "live_search_max_accounts": {
+    "type": "int",
+    "description": "同时开启 WebSocket 实时监听的账号上限（1-18）",
+    "default": 10,
+    "hint": "GGG 官网单账号最多允许约 20 条并发 Live Search，建议保留余量（默认 10）；超出上限的账号自动使用轮询。"
+  },
+  "preset_targets": {
+    "type": "text",
+    "description": "预设批量监控名单（每行一条，支持导入几十个主播）",
+    "default": "",
+    "hint": "格式：账号#编号 | 别名 | 分组 | 最低价(如1d/50e) | live（除第一列外均可选，支持 # 注释行）。示例：Fubgun#1234 | Fubgun | 热门主播 | 1d | live"
+  },
+  "default_min_price_divine": {
+    "type": "float",
+    "description": "全局默认最低推送价（神圣石等效价，0 表示不限）",
+    "default": 0.0,
+    "hint": "设为 1 表示全插件默认只推 ≥1 神圣石的上架；各群聊与单人目标可再设更高门槛。"
+  },
+  "max_details_per_notice": {
+    "type": "int",
+    "description": "单条通知最多展开几件物品详情（1-10）",
+    "default": 4,
+    "hint": "当主播一次性上架大量物品时合并为一条通知，超出部分自动折叠计数。"
+  },
+  "show_item_mods": {
+    "type": "bool",
+    "description": "通知中展示装备词缀摘要与阶层（如 [P1]/[S2]）",
+    "default": true
+  },
+  "max_mods_per_item": {
+    "type": "int",
+    "description": "每件物品最多展示几条词缀（0-12）",
+    "default": 4
+  },
+  "send_item_images": {
+    "type": "bool",
+    "description": "通知附带物品图标（发送失败自动回退纯文字）",
+    "default": true
+  },
+  "admin_only_manage": {
+    "type": "bool",
+    "description": "仅 AstrBot 管理员可增删改监控名单",
+    "default": false,
+    "hint": "公开大群建议开启，避免普通群友随意增删全局监控列表；订阅与查询指令所有群友可用。"
+  },
+  "proxy_url": {
+    "type": "string",
+    "description": "可选 HTTP 代理地址（如 http://127.0.0.1:7890）",
+    "default": "",
+    "hint": "若部署环境无法直连 pathofexile.com 或 api.poe2scout.com，可在此填写代理。"
+  },
+  "user_agent": {
+    "type": "string",
+    "description": "请求 GGG API 使用的 User-Agent",
+    "default": "AstrBotPoE2MarketWatch/1.0.0",
+    "hint": "建议保留或附上你的联系方式，符合 GGG 官方 API 规范。"
+  }
+}

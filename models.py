@@ -1,0 +1,423 @@
+"""Data structures, state serialization, and batch target parsing."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from .localization import (
+    ExchangeRates,
+    canonical_currency,
+    currency_name_zh,
+    extract_item_mods,
+    format_decimal_amount,
+    listing_method_zh,
+    localize_item_display_name,
+    parse_price_threshold,
+    rarity_badge,
+)
+
+SEEN_IDS_LIMIT = 2000
+RECENT_LISTINGS_LIMIT = 20
+DEFAULT_GROUP = "默认分组"
+
+
+def normalize_account_key(account: str) -> str:
+    """Canonical lookup key for a PoE2 account name (case-insensitive)."""
+    return str(account or "").strip().casefold()
+
+
+def clean_account_name(account: str) -> str:
+    """Sanitize a PoE2 account input such as ``Fubgun#1234``."""
+    return " ".join(str(account or "").strip().split())
+
+
+@dataclass
+class WatchTarget:
+    """A monitored PoE2 player / streamer account."""
+
+    account: str
+    alias: str = ""
+    group: str = DEFAULT_GROUP
+    live: bool = False
+    min_price_amount: float = 0.0
+    min_price_currency: str = "divine"
+    enabled: bool = True
+    from_preset: bool = False
+
+    # Persisted runtime state
+    league_name: str = ""
+    baseline_ready: bool = False
+    seen_ids: list[str] = field(default_factory=list)
+    recent_listings: list[dict[str, Any]] = field(default_factory=list)
+    last_query_id: str = ""
+    last_checked_at: str | None = None
+    last_listing_at: str | None = None
+    last_error: str | None = None
+    total_notified: int = 0
+
+    @property
+    def key(self) -> str:
+        return normalize_account_key(self.account)
+
+    @property
+    def display_name(self) -> str:
+        if self.alias and self.alias.casefold() != self.account.casefold():
+            return f"{self.alias} ({self.account})"
+        return self.account
+
+    def reset_for_league(self, league: str) -> None:
+        self.league_name = league
+        self.baseline_ready = False
+        self.seen_ids = []
+        self.recent_listings = []
+        self.last_query_id = ""
+        self.last_error = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "account": self.account,
+            "alias": self.alias,
+            "group": self.group or DEFAULT_GROUP,
+            "live": bool(self.live),
+            "min_price_amount": float(self.min_price_amount or 0.0),
+            "min_price_currency": self.min_price_currency or "divine",
+            "enabled": bool(self.enabled),
+            "from_preset": bool(self.from_preset),
+            "league_name": self.league_name,
+            "baseline_ready": bool(self.baseline_ready),
+            "seen_ids": self.seen_ids[:SEEN_IDS_LIMIT],
+            "recent_listings": self.recent_listings[:RECENT_LISTINGS_LIMIT],
+            "last_query_id": self.last_query_id,
+            "last_checked_at": self.last_checked_at,
+            "last_listing_at": self.last_listing_at,
+            "last_error": self.last_error,
+            "total_notified": int(self.total_notified or 0),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Any) -> WatchTarget | None:
+        if not isinstance(payload, dict):
+            return None
+        account = clean_account_name(payload.get("account", ""))
+        if not account:
+            return None
+        seen_raw = payload.get("seen_ids", [])
+        seen = (
+            [str(x) for x in seen_raw if x][:SEEN_IDS_LIMIT]
+            if isinstance(seen_raw, list)
+            else []
+        )
+        recent_raw = payload.get("recent_listings", [])
+        recent = (
+            [x for x in recent_raw if isinstance(x, dict)][:RECENT_LISTINGS_LIMIT]
+            if isinstance(recent_raw, list)
+            else []
+        )
+        try:
+            min_amt = max(0.0, float(payload.get("min_price_amount", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            min_amt = 0.0
+        min_cur = canonical_currency(str(payload.get("min_price_currency", "divine")))
+        if min_cur not in {"divine", "exalted", "chaos"}:
+            min_cur = "divine"
+        return cls(
+            account=account,
+            alias=str(payload.get("alias", "") or "").strip()[:40],
+            group=str(payload.get("group", DEFAULT_GROUP) or DEFAULT_GROUP).strip()[:32]
+            or DEFAULT_GROUP,
+            live=bool(payload.get("live", False)),
+            min_price_amount=min_amt,
+            min_price_currency=min_cur,
+            enabled=bool(payload.get("enabled", True)),
+            from_preset=bool(payload.get("from_preset", False)),
+            league_name=str(payload.get("league_name", "") or "").strip(),
+            baseline_ready=bool(payload.get("baseline_ready", False)),
+            seen_ids=seen,
+            recent_listings=recent,
+            last_query_id=str(payload.get("last_query_id", "") or "").strip(),
+            last_checked_at=str(payload["last_checked_at"])
+            if payload.get("last_checked_at")
+            else None,
+            last_listing_at=str(payload["last_listing_at"])
+            if payload.get("last_listing_at")
+            else None,
+            last_error=str(payload["last_error"]) if payload.get("last_error") else None,
+            total_notified=int(payload.get("total_notified", 0) or 0),
+        )
+
+
+@dataclass
+class ChatSubscription:
+    """A QQ group or private chat's notification subscription rules."""
+
+    umo: str
+    subscribe_all: bool = True
+    groups: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)  # normalized account keys
+    min_price_amount: float = 0.0
+    min_price_currency: str = "divine"
+    include_unpriced: bool = True
+
+    def matches_target(self, target: WatchTarget) -> bool:
+        if self.subscribe_all:
+            return True
+        if target.key in {normalize_account_key(a) for a in self.accounts}:
+            return True
+        if target.group.casefold() in {g.casefold() for g in self.groups}:
+            return True
+        return False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "umo": self.umo,
+            "subscribe_all": bool(self.subscribe_all),
+            "groups": sorted({g.strip() for g in self.groups if g.strip()}),
+            "accounts": sorted({normalize_account_key(a) for a in self.accounts if a.strip()}),
+            "min_price_amount": float(self.min_price_amount or 0.0),
+            "min_price_currency": self.min_price_currency or "divine",
+            "include_unpriced": bool(self.include_unpriced),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Any) -> ChatSubscription | None:
+        if not isinstance(payload, dict):
+            return None
+        umo = str(payload.get("umo", "") or "").strip()
+        if not umo:
+            return None
+        groups = [
+            str(g).strip()
+            for g in payload.get("groups", [])
+            if isinstance(g, str) and g.strip()
+        ]
+        accounts = [
+            normalize_account_key(a)
+            for a in payload.get("accounts", [])
+            if isinstance(a, str) and a.strip()
+        ]
+        try:
+            min_amt = max(0.0, float(payload.get("min_price_amount", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            min_amt = 0.0
+        min_cur = canonical_currency(str(payload.get("min_price_currency", "divine")))
+        if min_cur not in {"divine", "exalted", "chaos"}:
+            min_cur = "divine"
+        return cls(
+            umo=umo,
+            subscribe_all=bool(payload.get("subscribe_all", True)),
+            groups=sorted(set(groups)),
+            accounts=sorted(set(accounts)),
+            min_price_amount=min_amt,
+            min_price_currency=min_cur,
+            include_unpriced=bool(payload.get("include_unpriced", True)),
+        )
+
+
+def normalize_fetched_listing(
+    entry: dict[str, Any],
+    *,
+    target: WatchTarget,
+    league: str,
+    query_id: str,
+    rates: ExchangeRates,
+    max_mods: int = 4,
+) -> dict[str, Any] | None:
+    """Convert raw PoE2 ``/api/trade2/fetch`` entry into a compact serializable dict."""
+    if not isinstance(entry, dict):
+        return None
+    listing_id = str(entry.get("id", "") or "").strip()
+    item = entry.get("item") if isinstance(entry.get("item"), dict) else {}
+    listing = entry.get("listing") if isinstance(entry.get("listing"), dict) else {}
+    if not listing_id:
+        listing_id = str(item.get("id", "") or "").strip()
+    if not listing_id:
+        return None
+
+    price = listing.get("price") if isinstance(listing.get("price"), dict) else {}
+    raw_amount = price.get("amount")
+    try:
+        price_amount = float(raw_amount) if raw_amount is not None else None
+    except (TypeError, ValueError):
+        price_amount = None
+    price_currency = str(price.get("currency", "") or "").strip()
+    price_type = str(price.get("type", "") or "").strip()
+
+    if price_amount is not None and price_currency:
+        price_text = f"{format_decimal_amount(price_amount)} {currency_name_zh(price_currency)}"
+        if price_type == "~price":
+            price_text += "（一口价）"
+    else:
+        price_text = "未标价"
+
+    divine_val = rates.to_divine(price_amount, price_currency)
+    exalted_val = rates.to_exalted(price_amount, price_currency)
+    emoji, rarity_zh = rarity_badge(item)
+    icon_url = str(item.get("icon", "") or "").strip()
+    if not icon_url.startswith(("https://", "http://")):
+        icon_url = ""
+
+    account_info = (
+        listing.get("account") if isinstance(listing.get("account"), dict) else {}
+    )
+    seller_account = str(account_info.get("name", "") or target.account).strip()
+    last_char = str(account_info.get("lastCharacterName", "") or "").strip()
+
+    return {
+        "id": listing_id,
+        "account": seller_account,
+        "character": last_char,
+        "alias": target.alias,
+        "group": target.group,
+        "league": league,
+        "query_id": query_id,
+        "item_name": localize_item_display_name(item),
+        "raw_name": str(item.get("name", "") or "").strip(),
+        "raw_type": str(item.get("typeLine", "") or item.get("baseType", "") or "").strip(),
+        "rarity_emoji": emoji,
+        "rarity_zh": rarity_zh,
+        "ilvl": int(item["ilvl"]) if isinstance(item.get("ilvl"), int) else None,
+        "corrupted": bool(item.get("corrupted", False)),
+        "price_amount": price_amount,
+        "price_currency": price_currency,
+        "price_text": price_text,
+        "divine_value": round(divine_val, 4) if divine_val is not None else None,
+        "exalted_value": round(exalted_val, 2) if exalted_val is not None else None,
+        "indexed": str(listing.get("indexed", "") or "").strip(),
+        "method": listing_method_zh(listing.get("method")),
+        "fee": int(listing["fee"]) if isinstance(listing.get("fee"), int) else None,
+        "icon": icon_url,
+        "mods": extract_item_mods(item, max_mods=max_mods),
+    }
+
+
+def listing_meets_threshold(
+    listing: dict[str, Any],
+    min_amount: float,
+    min_currency: str,
+    rates: ExchangeRates,
+    *,
+    include_unpriced: bool = True,
+) -> bool:
+    """Return True if a normalized listing passes a minimum price filter."""
+    if min_amount <= 0:
+        return True
+    price_amount = listing.get("price_amount")
+    price_currency = str(listing.get("price_currency", "") or "")
+    if price_amount is None or not price_currency:
+        return False if min_amount > 0 else include_unpriced
+
+    # Direct same-currency comparison works even if exchange rates aren't loaded yet.
+    listing_canon = canonical_currency(price_currency)
+    min_canon = canonical_currency(min_currency)
+    if listing_canon and listing_canon == min_canon:
+        return float(price_amount) >= float(min_amount)
+
+    # Convert both to Divine equivalent via live rates.
+    listing_div = listing.get("divine_value")
+    if listing_div is None:
+        listing_div = rates.to_divine(float(price_amount), price_currency)
+    threshold_div = rates.to_divine(float(min_amount), min_currency)
+    if listing_div is not None and threshold_div is not None:
+        return float(listing_div) >= float(threshold_div)
+
+    # Fallback: if rates unavailable and threshold is in divine, treat divine/mirror as passing.
+    if min_canon == "divine" and listing_canon == "mirror":
+        return True
+    return False
+
+
+_LIVE_FLAGS = {"live", "ws", "realtime", "实时", "推送"}
+
+
+def parse_target_line(line: str, *, from_preset: bool = False) -> WatchTarget | None:
+    """Parse one line of target definition.
+
+    Supported formats (delimiter ``|``, ``,``, ``，``, or whitespace):
+    - ``Fubgun#1234``
+    - ``Fubgun#1234 | Fubgun | 热门主播 | 1d | live``
+    - ``Ruetoo#5678, 猫哥, 国际主播, 50e``
+    """
+    stripped = str(line or "").strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+
+    if any(sep in stripped for sep in ("|", ",", "，", "\t")):
+        tokens = [
+            part.strip()
+            for part in re.split(r"[|,，\t]+", stripped)
+            if part.strip()
+        ]
+    else:
+        tokens = stripped.split()
+
+    if not tokens:
+        return None
+
+    account = clean_account_name(tokens[0])
+    if not account:
+        return None
+
+    alias = ""
+    group = DEFAULT_GROUP
+    live = False
+    min_amount = 0.0
+    min_currency = "divine"
+
+    positional: list[str] = []
+    for token in tokens[1:]:
+        low = token.casefold()
+        if low in _LIVE_FLAGS:
+            live = True
+            continue
+        if low in {"poll", "polling", "轮询"}:
+            live = False
+            continue
+        if "=" in token:
+            k, v = token.split("=", 1)
+            k = k.strip().casefold()
+            v = v.strip()
+            if k in {"alias", "name", "别名", "昵称"}:
+                alias = v[:40]
+            elif k in {"group", "分组", "组"}:
+                group = (v or DEFAULT_GROUP)[:32]
+            elif k in {"min", "price", "门槛", "最低价"}:
+                parsed = parse_price_threshold(v)
+                if parsed is not None:
+                    min_amount, min_currency = parsed
+            elif k in {"live", "ws", "实时"}:
+                live = v.casefold() in {"1", "true", "on", "yes", "是", "开"}
+            continue
+        parsed_price = parse_price_threshold(token)
+        if parsed_price is not None and (
+            any(ch.isdigit() for ch in token)
+        ):
+            min_amount, min_currency = parsed_price
+            continue
+        positional.append(token)
+
+    if positional and not alias:
+        alias = positional[0][:40]
+    if len(positional) >= 2 and group == DEFAULT_GROUP:
+        group = positional[1][:32]
+
+    return WatchTarget(
+        account=account,
+        alias=alias,
+        group=group or DEFAULT_GROUP,
+        live=live,
+        min_price_amount=min_amount,
+        min_price_currency=min_currency,
+        from_preset=from_preset,
+    )
+
+
+def parse_bulk_targets(text: str, *, from_preset: bool = False) -> list[WatchTarget]:
+    """Parse multiline bulk target definitions, deduplicating by account key."""
+    results: dict[str, WatchTarget] = {}
+    for raw_line in str(text or "").splitlines():
+        target = parse_target_line(raw_line, from_preset=from_preset)
+        if target is not None:
+            results[target.key] = target
+    return list(results.values())

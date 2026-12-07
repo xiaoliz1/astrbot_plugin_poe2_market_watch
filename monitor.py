@@ -1,0 +1,680 @@
+"""Hybrid monitoring engine: rate-limited round-robin polling + optional live WebSocket."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import logging
+from datetime import datetime
+from typing import Any, Awaitable, Callable
+
+from .formatter import format_listing_notification
+from .localization import ExchangeRates
+from .models import (
+    RECENT_LISTINGS_LIMIT,
+    SEEN_IDS_LIMIT,
+    ChatSubscription,
+    WatchTarget,
+    listing_meets_threshold,
+    normalize_fetched_listing,
+)
+from .poe2_client import (
+    LeagueContext,
+    Poe2TradeClient,
+    RateLimitHitError,
+    SessionAuthError,
+    TradeApiError,
+)
+
+LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
+
+SendNoticeCallback = Callable[[str, str, list[str]], Awaitable[bool]]
+PersistStateCallback = Callable[[], Awaitable[bool]]
+ConfigGetter = Callable[[str, Any], Any]
+
+MAX_NEW_FETCH_PER_CYCLE = 20
+LIVE_MAX_HARD_CAP = 18
+
+
+class MarketMonitorEngine:
+    """Coordinates polling, WebSocket live streams, deduplication, and QQ dispatch."""
+
+    def __init__(
+        self,
+        *,
+        client: Poe2TradeClient,
+        get_config: ConfigGetter,
+        send_notice: SendNoticeCallback,
+        persist_state: PersistStateCallback,
+        state_lock: asyncio.Lock,
+        targets: dict[str, WatchTarget],
+        subscriptions: dict[str, ChatSubscription],
+    ) -> None:
+        self.client = client
+        self._get_config = get_config
+        self._send_notice = send_notice
+        self._persist_state = persist_state
+        self._state_lock = state_lock
+        self.targets = targets
+        self.subscriptions = subscriptions
+
+        self._poll_task: asyncio.Task[None] | None = None
+        self._live_tasks: dict[str, asyncio.Task[None]] = {}
+        self._active_live_keys: set[str] = set()
+        self._target_locks: dict[str, asyncio.Lock] = {}
+        self._stopped = False
+
+        self.session_invalid = False
+        self._invalid_session_fp = ""
+        self.current_league = ""
+        self.current_rates = ExchangeRates()
+
+    def _target_lock(self, key: str) -> asyncio.Lock:
+        lock = self._target_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._target_locks[key] = lock
+        return lock
+
+    @property
+    def active_live_keys(self) -> set[str]:
+        return set(self._active_live_keys)
+
+    def _bool_cfg(self, key: str, default: bool = False) -> bool:
+        val = self._get_config(key, default)
+        if isinstance(val, str):
+            return val.strip().casefold() in {"1", "true", "yes", "on", "是"}
+        return bool(val)
+
+    def _int_cfg(self, key: str, default: int, low: int, high: int) -> int:
+        try:
+            value = int(self._get_config(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(low, min(high, value))
+
+    def _float_cfg(self, key: str, default: float = 0.0) -> float:
+        try:
+            value = float(self._get_config(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(0.0, value)
+
+    def _str_cfg(self, key: str, default: str = "") -> str:
+        return str(self._get_config(key, default) or "").strip()
+
+    @staticmethod
+    def _fingerprint(secret: str) -> str:
+        return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+    def _active_session_id(self) -> str:
+        sid = self._str_cfg("poe2_session_id", "")
+        if not sid:
+            self.session_invalid = False
+            self._invalid_session_fp = ""
+            return ""
+        fp = self._fingerprint(sid)
+        if self.session_invalid and self._invalid_session_fp == fp:
+            return ""
+        if self.session_invalid and self._invalid_session_fp != fp:
+            # Admin updated POESESSID in WebUI -> clear invalid flag.
+            self.session_invalid = False
+            self._invalid_session_fp = ""
+        return sid
+
+    def _mark_session_invalid(self, session_id: str) -> None:
+        if not session_id:
+            return
+        self.session_invalid = True
+        self._invalid_session_fp = self._fingerprint(session_id)
+        LOGGER.warning(
+            "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
+        )
+
+    def start(self) -> None:
+        if self._poll_task is None or self._poll_task.done():
+            self._stopped = False
+            self._poll_task = asyncio.create_task(self._main_loop())
+
+    async def stop(self) -> None:
+        self._stopped = True
+        tasks: list[asyncio.Task[Any]] = []
+        if self._poll_task and not self._poll_task.done():
+            self._poll_task.cancel()
+            tasks.append(self._poll_task)
+        for task in list(self._live_tasks.values()):
+            if not task.done():
+                task.cancel()
+            tasks.append(task)
+        self._live_tasks.clear()
+        self._active_live_keys.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def refresh_league(self, force: bool = False) -> LeagueContext:
+        self.client.update_network_config(
+            user_agent=self._str_cfg("user_agent", "AstrBotPoE2MarketWatch/1.0.0"),
+            proxy_url=self._str_cfg("proxy_url", ""),
+        )
+        ctx = await self.client.resolve_league_context(
+            league_override=self._str_cfg("league_override", ""),
+            force_refresh=force,
+        )
+        self.current_league = ctx.league
+        self.current_rates = ctx.rates
+        return ctx
+
+    async def _main_loop(self) -> None:
+        not_ready_logged = False
+        while not self._stopped:
+            try:
+                if not self._bool_cfg("monitor_enabled", False):
+                    await self._stop_all_live_workers()
+                    if not not_ready_logged:
+                        LOGGER.info(
+                            "PoE2 市集监控未启用：请在插件配置中开启 monitor_enabled。"
+                        )
+                        not_ready_logged = True
+                    await asyncio.sleep(10.0)
+                    continue
+                not_ready_logged = False
+
+                try:
+                    ctx = await self.refresh_league()
+                except TradeApiError as exc:
+                    LOGGER.warning("当前赛季识别失败，60秒后重试：%s", exc)
+                    await asyncio.sleep(60.0)
+                    continue
+
+                await self._reconcile_live_workers(ctx.league)
+
+                poll_keys = await self._select_poll_queue()
+                if not poll_keys:
+                    await asyncio.sleep(15.0)
+                    continue
+
+                cycle_seconds = self._int_cfg("poll_interval_seconds", 180, 30, 3600)
+                pacing = max(2.5, cycle_seconds / max(1, len(poll_keys)))
+
+                for key in poll_keys:
+                    if self._stopped or not self._bool_cfg("monitor_enabled", False):
+                        break
+                    # Skip if a live WebSocket is actively connected for this target.
+                    if key in self._active_live_keys:
+                        continue
+                    started = asyncio.get_running_loop().time()
+                    await self.poll_target(key, ctx=ctx)
+                    elapsed = asyncio.get_running_loop().time() - started
+                    sleep_time = max(0.0, pacing - elapsed)
+                    if sleep_time > 0:
+                        await asyncio.sleep(min(sleep_time, 30.0))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.warning("市集监控主循环异常：%s", str(exc)[:300])
+                await asyncio.sleep(15.0)
+
+    async def _select_poll_queue(self) -> list[str]:
+        """Order enabled targets oldest-checked first so new targets initialize fast."""
+        async with self._state_lock:
+            candidates = [
+                t
+                for t in self.targets.values()
+                if t.enabled and t.key not in self._active_live_keys
+            ]
+        # Never-checked targets first, then oldest last_checked_at.
+        candidates.sort(key=lambda t: (t.last_checked_at is not None, t.last_checked_at or ""))
+        return [t.key for t in candidates]
+
+    async def _stop_all_live_workers(self) -> None:
+        if not self._live_tasks:
+            return
+        tasks = list(self._live_tasks.values())
+        self._live_tasks.clear()
+        self._active_live_keys.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _reconcile_live_workers(self, league: str) -> None:
+        """Start/stop WebSocket live-search workers for priority targets."""
+        session_id = self._active_session_id()
+        live_enabled = self._bool_cfg("live_search_enabled", True)
+        if not session_id or not live_enabled:
+            await self._stop_all_live_workers()
+            return
+
+        max_live = self._int_cfg("live_search_max_accounts", 10, 1, LIVE_MAX_HARD_CAP)
+        async with self._state_lock:
+            desired_targets = [
+                t for t in self.targets.values() if t.enabled and t.live
+            ]
+        desired_targets.sort(key=lambda t: (t.group, t.alias or t.account))
+        desired_keys = {t.key for t in desired_targets[:max_live]}
+
+        # Cancel workers no longer desired.
+        for key in list(self._live_tasks.keys()):
+            task = self._live_tasks[key]
+            if key not in desired_keys or task.done():
+                if not task.done():
+                    task.cancel()
+                self._live_tasks.pop(key, None)
+                self._active_live_keys.discard(key)
+
+        # Spawn workers for desired targets.
+        for key in desired_keys:
+            if key not in self._live_tasks:
+                self._live_tasks[key] = asyncio.create_task(
+                    self._live_worker(key, league)
+                )
+
+    async def _live_worker(self, target_key: str, league: str) -> None:
+        backoff = 5.0
+        while not self._stopped:
+            session_id = self._active_session_id()
+            if not session_id or not self._bool_cfg("monitor_enabled", False):
+                break
+            async with self._state_lock:
+                target = self.targets.get(target_key)
+                if target is None or not target.enabled or not target.live:
+                    break
+                account_name = target.account
+
+            try:
+                ctx = await self.refresh_league()
+                if ctx.league != league:
+                    league = ctx.league
+
+                # Ensure baseline + valid query_id before attaching WebSocket.
+                query_id = await self.poll_target(
+                    target_key, ctx=ctx, source_mode="live"
+                )
+                if not query_id:
+                    await asyncio.sleep(min(backoff, 60.0))
+                    backoff = min(backoff * 2.0, 120.0)
+                    continue
+
+                self._active_live_keys.add(target_key)
+                backoff = 5.0
+                LOGGER.info(
+                    "已开启实时 WebSocket 监控：%s（赛季：%s）",
+                    account_name,
+                    league,
+                )
+
+                async for new_ids in self.client.stream_live_ids(
+                    league=league, query_id=query_id, session_id=session_id
+                ):
+                    await self._handle_live_ids(
+                        target_key, query_id, new_ids, ctx=await self.refresh_league()
+                    )
+
+            except asyncio.CancelledError:
+                self._active_live_keys.discard(target_key)
+                raise
+            except SessionAuthError:
+                self._active_live_keys.discard(target_key)
+                self._mark_session_invalid(session_id)
+                break
+            except RateLimitHitError as exc:
+                self._active_live_keys.discard(target_key)
+                LOGGER.warning("实时监听限流（%s）：%s", account_name, exc)
+                await asyncio.sleep(max(30.0, exc.retry_after))
+            except Exception as exc:
+                self._active_live_keys.discard(target_key)
+                LOGGER.warning(
+                    "实时监听断开（%s），%.0f秒后重连：%s",
+                    account_name,
+                    backoff,
+                    str(exc)[:180],
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 120.0)
+            finally:
+                self._active_live_keys.discard(target_key)
+
+    async def _handle_live_ids(
+        self,
+        target_key: str,
+        query_id: str,
+        incoming_ids: list[str],
+        *,
+        ctx: LeagueContext,
+    ) -> None:
+        async with self._target_lock(target_key):
+            async with self._state_lock:
+                target = self.targets.get(target_key)
+                if target is None or not target.enabled:
+                    return
+                if target.league_name and target.league_name != ctx.league:
+                    target.reset_for_league(ctx.league)
+                seen_set = set(target.seen_ids)
+                unseen = [i for i in incoming_ids if i not in seen_set]
+                target_snapshot = copy.deepcopy(target)
+            if not unseen:
+                return
+
+            session_id = self._active_session_id()
+            try:
+                raw_entries = await self.client.fetch_listings(
+                    query_id,
+                    unseen[:MAX_NEW_FETCH_PER_CYCLE],
+                    session_id=session_id,
+                    max_items=MAX_NEW_FETCH_PER_CYCLE,
+                )
+            except TradeApiError as exc:
+                LOGGER.warning("实时拉取详情失败（%s）：%s", target_snapshot.account, exc)
+                return
+
+            await self._commit_and_notify(
+                target_key=target_key,
+                league=ctx.league,
+                rates=ctx.rates,
+                query_id=query_id,
+                all_current_ids=unseen,
+                raw_new_entries=raw_entries,
+                source_mode="live",
+            )
+
+    async def poll_target(
+        self,
+        target_key: str,
+        *,
+        ctx: LeagueContext | None = None,
+        source_mode: str = "poll",
+    ) -> str:
+        """Poll one target account once. Returns ``query_id`` on success else ``""``."""
+        if ctx is None:
+            ctx = await self.refresh_league()
+
+        async with self._target_lock(target_key):
+            async with self._state_lock:
+                target = self.targets.get(target_key)
+                if target is None:
+                    return ""
+                account_name = target.account
+                league_changed = bool(
+                    target.league_name and target.league_name != ctx.league
+                )
+                baseline_ready = target.baseline_ready and not league_changed
+                seen_set = set() if league_changed else set(target.seen_ids)
+
+            session_id = self._active_session_id()
+            try:
+                query_id, item_ids, _total = await self.client.search_account_listings(
+                    ctx.league,
+                    account_name,
+                    session_id=session_id,
+                )
+            except RateLimitHitError as exc:
+                await self._record_target_error(target_key, str(exc))
+                return ""
+            except TradeApiError as exc:
+                await self._record_target_error(target_key, str(exc))
+                return ""
+
+            if not baseline_ready:
+                # Establish baseline silently, also fetch top few items so /市集最近 works immediately.
+                sample_entries: list[dict[str, Any]] = []
+                if item_ids and query_id:
+                    try:
+                        sample_entries = await self.client.fetch_listings(
+                            query_id,
+                            item_ids[:6],
+                            session_id=session_id,
+                            max_items=6,
+                        )
+                    except TradeApiError:
+                        sample_entries = []
+                await self._commit_baseline(
+                    target_key=target_key,
+                    league=ctx.league,
+                    rates=ctx.rates,
+                    query_id=query_id,
+                    item_ids=item_ids,
+                    sample_entries=sample_entries,
+                )
+                return query_id
+
+            unseen_ids = [item_id for item_id in item_ids if item_id not in seen_set]
+            if not unseen_ids:
+                await self._record_target_checked(
+                    target_key, league=ctx.league, query_id=query_id
+                )
+                return query_id
+
+            try:
+                raw_entries = await self.client.fetch_listings(
+                    query_id,
+                    unseen_ids[:MAX_NEW_FETCH_PER_CYCLE],
+                    session_id=session_id,
+                    max_items=MAX_NEW_FETCH_PER_CYCLE,
+                )
+            except TradeApiError as exc:
+                await self._record_target_error(target_key, str(exc))
+                return query_id
+
+            await self._commit_and_notify(
+                target_key=target_key,
+                league=ctx.league,
+                rates=ctx.rates,
+                query_id=query_id,
+                all_current_ids=item_ids,
+                raw_new_entries=raw_entries,
+                source_mode=source_mode,
+            )
+            return query_id
+
+    async def _record_target_error(self, target_key: str, message: str) -> None:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        async with self._state_lock:
+            target = self.targets.get(target_key)
+            if target is None:
+                return
+            target.last_checked_at = now_iso
+            target.last_error = message[:240]
+            await self._persist_state()
+
+    async def _record_target_checked(
+        self, target_key: str, *, league: str, query_id: str
+    ) -> None:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        async with self._state_lock:
+            target = self.targets.get(target_key)
+            if target is None:
+                return
+            target.league_name = league
+            if query_id:
+                target.last_query_id = query_id
+            target.last_checked_at = now_iso
+            target.last_error = None
+            await self._persist_state()
+
+    async def _commit_baseline(
+        self,
+        *,
+        target_key: str,
+        league: str,
+        rates: ExchangeRates,
+        query_id: str,
+        item_ids: list[str],
+        sample_entries: list[dict[str, Any]],
+    ) -> None:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        async with self._state_lock:
+            target = self.targets.get(target_key)
+            if target is None:
+                return
+            target.reset_for_league(league)
+            target.seen_ids = list(dict.fromkeys(item_ids))[:SEEN_IDS_LIMIT]
+            target.baseline_ready = True
+            target.last_query_id = query_id
+            target.last_checked_at = now_iso
+            target.last_error = None
+            normalized_samples = [
+                item
+                for entry in sample_entries
+                if (
+                    item := normalize_fetched_listing(
+                        entry,
+                        target=target,
+                        league=league,
+                        query_id=query_id,
+                        rates=rates,
+                        max_mods=max_mods,
+                    )
+                )
+                is not None
+            ]
+            target.recent_listings = normalized_samples[:RECENT_LISTINGS_LIMIT]
+            if normalized_samples:
+                target.last_listing_at = normalized_samples[0].get("indexed") or now_iso
+            await self._persist_state()
+        LOGGER.info(
+            "已为 %s 建立市集基线（当前在售 %d 件），后续新上架将推送通知。",
+            target_key,
+            len(item_ids),
+        )
+
+    async def _commit_and_notify(
+        self,
+        *,
+        target_key: str,
+        league: str,
+        rates: ExchangeRates,
+        query_id: str,
+        all_current_ids: list[str],
+        raw_new_entries: list[dict[str, Any]],
+        source_mode: str,
+    ) -> None:
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+
+        async with self._state_lock:
+            target = self.targets.get(target_key)
+            if target is None:
+                return
+            if target.league_name and target.league_name != league:
+                target.reset_for_league(league)
+            target.league_name = league
+            if query_id:
+                target.last_query_id = query_id
+            target.last_checked_at = now_iso
+            target.last_error = None
+
+            existing_seen = set(target.seen_ids)
+            normalized_new: list[dict[str, Any]] = []
+            for entry in raw_new_entries:
+                norm = normalize_fetched_listing(
+                    entry,
+                    target=target,
+                    league=league,
+                    query_id=query_id,
+                    rates=rates,
+                    max_mods=max_mods,
+                )
+                if norm is not None and norm["id"] not in existing_seen:
+                    normalized_new.append(norm)
+                    existing_seen.add(norm["id"])
+
+            merged_seen = list(
+                dict.fromkeys(
+                    [n["id"] for n in normalized_new]
+                    + all_current_ids
+                    + target.seen_ids
+                )
+            )[:SEEN_IDS_LIMIT]
+            target.seen_ids = merged_seen
+            target.baseline_ready = True
+
+            if normalized_new:
+                new_ids_set = {n["id"] for n in normalized_new}
+                target.recent_listings = (
+                    normalized_new
+                    + [
+                        old
+                        for old in target.recent_listings
+                        if old.get("id") not in new_ids_set
+                    ]
+                )[:RECENT_LISTINGS_LIMIT]
+                target.last_listing_at = normalized_new[0].get("indexed") or now_iso
+
+            target_snapshot = copy.deepcopy(target)
+            subs_snapshot = [
+                copy.deepcopy(sub)
+                for sub in self.subscriptions.values()
+                if sub.matches_target(target)
+            ]
+            await self._persist_state()
+
+        if not normalized_new or not subs_snapshot:
+            return
+
+        # Apply target-level & global default price filters first.
+        global_min_div = self._float_cfg("default_min_price_divine", 0.0)
+        target_filtered = [
+            item
+            for item in normalized_new
+            if listing_meets_threshold(
+                item,
+                target_snapshot.min_price_amount,
+                target_snapshot.min_price_currency,
+                rates,
+            )
+            and listing_meets_threshold(item, global_min_div, "divine", rates)
+        ]
+        if not target_filtered:
+            return
+
+        max_details = self._int_cfg("max_details_per_notice", 4, 1, 10)
+        show_mods = self._bool_cfg("show_item_mods", True)
+        send_images = self._bool_cfg("send_item_images", True)
+
+        delivered_any = False
+        for sub in subs_snapshot:
+            chat_items = [
+                item
+                for item in target_filtered
+                if listing_meets_threshold(
+                    item,
+                    sub.min_price_amount,
+                    sub.min_price_currency,
+                    rates,
+                    include_unpriced=sub.include_unpriced,
+                )
+            ]
+            if not chat_items:
+                continue
+            text = format_listing_notification(
+                target_snapshot,
+                chat_items,
+                source_mode=source_mode,
+                max_details=max_details,
+                show_mods=show_mods,
+                max_mods=max_mods,
+            )
+            image_urls = (
+                [
+                    str(item["icon"])
+                    for item in chat_items[:max_details]
+                    if item.get("icon")
+                ]
+                if send_images
+                else []
+            )
+            try:
+                ok = await self._send_notice(sub.umo, text, image_urls)
+                if ok:
+                    delivered_any = True
+            except Exception:
+                LOGGER.exception("推送市集上架通知失败（会话：%s）", sub.umo)
+
+        if delivered_any:
+            async with self._state_lock:
+                target = self.targets.get(target_key)
+                if target is not None:
+                    target.total_notified += len(target_filtered)
+                    await self._persist_state()
