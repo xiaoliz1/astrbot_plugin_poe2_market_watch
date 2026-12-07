@@ -1693,10 +1693,11 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         assert notices[0][2] is not None
         self.assertTrue(notices[0][2].startswith(b"\x89PNG\r\n\x1a\n"))
 
-        # Re-polling at same 120d -> no duplicate alert!
+        # Re-polling at same 120d -> no duplicate alert, and keeps price_dropped badge!
         notices.clear()
         await engine.poll_target(target.key, refresh_recent=True)
         self.assertEqual(len(notices), 0)
+        self.assertTrue(target.recent_listings[0].get("price_dropped"))
 
         # 2. Multi-user permission isolation (#4), Session pool API (#3), Batch targets (#5)
         ctx = Context()
@@ -1774,6 +1775,9 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             rem = await plugin._admin_service.remind_user_session("qq:2")
             self.assertEqual(rem["owner_name"], "小李")
             self.assertTrue(any(u == "qq:FriendMessage:2" for u, _ in ctx.sent))
+            # Proactive reminder on valid session should NOT falsely claim rejected/expired
+            last_remind_text = ctx.sent[-1][1].chain[0].text
+            self.assertIn("管理员提醒你检查并更新", last_remind_text)
 
             await plugin._admin_service.delete_user_session("qq:2")
             self.assertEqual(await plugin._admin_service.list_sessions(), [])

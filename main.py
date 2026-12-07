@@ -60,7 +60,7 @@ KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.9.0",
+    "1.9.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -424,19 +424,27 @@ class Poe2MarketWatchPlugin(Star):
         )
 
     async def _notify_user_session_invalid(
-        self, private_umo: str, owner_name: str
-    ) -> None:
+        self, private_umo: str, owner_name: str, *, proactive: bool = False
+    ) -> bool:
         if not private_umo:
-            return
+            return False
         region = self._engine.configured_region()
-        msg = (
-            f"{owner_name} 你好，你的 PoE2 POESESSID 已被官网拒绝（已过期或已登出）。\n"
-            + self._poesessid_tutorial(region, expired=True)
-        )
+        if proactive:
+            msg = (
+                f"{owner_name} 你好，管理员提醒你检查并更新 PoE2 POESESSID，以保证市集轮询持续稳定运行。\n"
+                + self._poesessid_tutorial(region, expired=False)
+            )
+        else:
+            msg = (
+                f"{owner_name} 你好，你的 PoE2 POESESSID 已被官网拒绝（已过期或已登出）。\n"
+                + self._poesessid_tutorial(region, expired=True)
+            )
         try:
-            await self.context.send_message(private_umo, MessageChain([Plain(msg)]))
+            sent = await self.context.send_message(private_umo, MessageChain([Plain(msg)]))
+            return bool(sent)
         except Exception:
             LOGGER.warning("私聊提醒用户 POESESSID 失效失败：%s", private_umo)
+            return False
 
     @staticmethod
     def _command_argument(event: AstrMessageEvent) -> str:

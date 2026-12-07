@@ -653,7 +653,7 @@
     <div class="field-row">
       <div class="field">
         <label>批量修改归属分类</label>
-        <select id="beOwnerAdmin">
+        <select id="beOwnerAdmin" onchange="toggleBatchOwnerField()">
           <option value="">不修改</option>
           <option value="true">⭐ 我的 / 管理员</option>
           <option value="false">👤 其他群友订阅</option>
@@ -992,10 +992,38 @@ function updateBatchBar() {
   }
 }
 
+function syncTargetCheckboxes() {
+  document.querySelectorAll('#targetsContainer input.chk[data-key]').forEach(el => {
+    el.checked = selectedTargetKeys.has(el.dataset.key);
+  });
+  document.querySelectorAll('#targetsContainer input.chk[data-keys]').forEach(el => {
+    let keys = [];
+    try { keys = JSON.parse(el.dataset.keys || '[]'); } catch (_) { keys = []; }
+    el.checked = keys.length > 0 && keys.every(k => selectedTargetKeys.has(k));
+  });
+  updateBatchBar();
+}
+
 function toggleTargetSelect(key, checked) {
   if (checked) selectedTargetKeys.add(key);
   else selectedTargetKeys.delete(key);
-  updateBatchBar();
+  syncTargetCheckboxes();
+}
+
+function toggleBatchOwnerField() {
+  const val = document.getElementById('beOwnerAdmin').value;
+  const input = document.getElementById('beOwnerName');
+  if (val === 'false') {
+    input.disabled = false;
+    input.placeholder = '输入群友昵称（如 阿明）';
+  } else if (val === 'true') {
+    input.disabled = false;
+    input.placeholder = '管理员（可留空）';
+  } else {
+    input.disabled = true;
+    input.value = '';
+    input.placeholder = '选择归属分类后可填';
+  }
 }
 
 function toggleSectionSelect(sectionKeysJson, checked) {
@@ -1019,6 +1047,7 @@ function openBatchEditModal() {
   document.getElementById('beGroup').value = '';
   document.getElementById('beOwnerAdmin').value = '';
   document.getElementById('beOwnerName').value = '';
+  toggleBatchOwnerField();
   document.getElementById('beThreshold').value = '';
   document.getElementById('batchEditModal').classList.add('show');
 }
@@ -1696,7 +1725,11 @@ async function refreshAll() {
 
 setInterval(() => {
   const anyModalOpen = !!document.querySelector('.modal-bg.show');
-  if (document.getElementById('autoRefresh').checked && !anyModalOpen) {
+  if (
+    document.getElementById('autoRefresh').checked &&
+    !anyModalOpen &&
+    selectedTargetKeys.size === 0
+  ) {
     refreshAll();
   }
 }, 15000);

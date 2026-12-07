@@ -892,9 +892,14 @@ class MarketAdminService:
                 raise AdminApiError("未找到该用户的会话记录", status_code=404)
             private_umo = str(entry.get("private_umo", "") or "").strip()
             owner_name = str(entry.get("owner_name", "") or "群友").strip()
+            is_invalid = bool(entry.get("invalid", False))
         if not private_umo:
             raise AdminApiError("该用户缺少私聊会话 UMO，无法主动私聊提醒", status_code=400)
-        await self.plugin._notify_user_session_invalid(private_umo, owner_name)
+        sent = await self.plugin._notify_user_session_invalid(
+            private_umo, owner_name, proactive=not is_invalid
+        )
+        if not sent:
+            raise AdminApiError("私聊发送失败（可能对方未加好友或拦截私聊消息）", status_code=502)
         return {"reminded": key, "owner_name": owner_name}
 
     async def batch_targets(self, body: dict[str, Any]) -> dict[str, Any]:

@@ -38,7 +38,7 @@ LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
 SendNoticeCallback = Callable[[str, str, list[str], bytes | None, str], Awaitable[bool]]
 PersistStateCallback = Callable[[], Awaitable[bool]]
 ConfigGetter = Callable[[str, Any], Any]
-SessionInvalidNotifyCallback = Callable[[str, str], Awaitable[None]]
+SessionInvalidNotifyCallback = Callable[[str, str], Awaitable[Any]]
 
 MAX_NEW_FETCH_PER_CYCLE = 20
 LIVE_MAX_HARD_CAP = 18
@@ -803,15 +803,28 @@ class MarketMonitorEngine:
                 # Establish baseline silently, also fetch top few items so /市集最近 works immediately.
                 sample_entries: list[dict[str, Any]] = []
                 if item_ids and query_id:
-                    try:
-                        sample_entries = await self.client.fetch_listings(
-                            query_id,
-                            item_ids[:6],
-                            session_id=session_id,
-                            max_items=6,
-                        )
-                    except TradeApiError:
-                        sample_entries = []
+                    for _attempt in range(max_attempts):
+                        try:
+                            sample_entries = await self.client.fetch_listings(
+                                query_id,
+                                item_ids[:6],
+                                session_id=session_id,
+                                max_items=6,
+                                allow_anonymous_fallback=allow_anon,
+                            )
+                            break
+                        except SessionAuthError as exc:
+                            if session_id:
+                                self._mark_session_invalid(session_id, str(exc))
+                                next_sid = self._active_session_id()
+                                if next_sid:
+                                    session_id = next_sid
+                                    continue
+                            sample_entries = []
+                            break
+                        except TradeApiError:
+                            sample_entries = []
+                            break
                 await self._commit_baseline(
                     target_key=target_key,
                     ctx=ctx,
@@ -839,21 +852,31 @@ class MarketMonitorEngine:
                 )
                 if (refresh_recent or due_price_check) and item_ids and query_id:
                     fetch_count = 10 if due_price_check else 6
-                    try:
-                        refreshed_entries = await self.client.fetch_listings(
-                            query_id,
-                            item_ids[:fetch_count],
-                            session_id=session_id,
-                            max_items=fetch_count,
-                            allow_anonymous_fallback=allow_anon,
-                        )
-                    except SessionAuthError as exc:
-                        if session_id:
-                            self._mark_session_invalid(session_id, str(exc))
-                        refreshed_entries = []
-                    except TradeApiError:
-                        refreshed_entries = []
-                    self._last_price_check_at[target_key] = now_mono
+                    refreshed_entries: list[dict[str, Any]] = []
+                    refreshed_ok = False
+                    for _attempt in range(max_attempts):
+                        try:
+                            refreshed_entries = await self.client.fetch_listings(
+                                query_id,
+                                item_ids[:fetch_count],
+                                session_id=session_id,
+                                max_items=fetch_count,
+                                allow_anonymous_fallback=allow_anon,
+                            )
+                            refreshed_ok = True
+                            break
+                        except SessionAuthError as exc:
+                            if session_id:
+                                self._mark_session_invalid(session_id, str(exc))
+                                next_sid = self._active_session_id()
+                                if next_sid:
+                                    session_id = next_sid
+                                    continue
+                            break
+                        except TradeApiError:
+                            break
+                    if refreshed_ok:
+                        self._last_price_check_at[target_key] = now_mono
                     if refreshed_entries:
                         await self._process_seen_price_updates(
                             target_key=target_key,
@@ -994,10 +1017,35 @@ class MarketMonitorEngine:
                 normalized.append(norm)
 
             if normalized:
+                by_id = {n["id"]: n for n in normalized}
+                # Preserve existing price_dropped badge if item price stayed unchanged since drop
+                old_by_id = {
+                    str(old.get("id", "")): old
+                    for old in target.recent_listings
+                    if isinstance(old, dict) and old.get("id")
+                }
+                for item in normalized:
+                    prev = old_by_id.get(item["id"])
+                    if (
+                        prev
+                        and prev.get("price_dropped")
+                        and not item.get("price_dropped")
+                        and prev.get("price_amount") == item.get("price_amount")
+                        and prev.get("price_currency") == item.get("price_currency")
+                    ):
+                        item["price_dropped"] = True
+                        item["old_price_text"] = prev.get("old_price_text", "")
+                        item["price_drop_pct"] = prev.get("price_drop_pct")
+
                 if replace_recent:
-                    target.recent_listings = normalized[:RECENT_LISTINGS_LIMIT]
+                    norm_ids = set(by_id.keys())
+                    tail = [
+                        old
+                        for old in target.recent_listings
+                        if old.get("id") not in norm_ids
+                    ]
+                    target.recent_listings = (normalized + tail)[:RECENT_LISTINGS_LIMIT]
                 else:
-                    by_id = {n["id"]: n for n in normalized}
                     updated_recent = [
                         by_id.get(old.get("id", ""), old)
                         for old in target.recent_listings

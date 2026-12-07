@@ -650,10 +650,13 @@ def render_market_card_png(
             pct = item.get("price_drop_pct")
             old_txt = str(item.get("old_price_text") or "").strip()
             drop_lbl = (
-                f"降价 -{pct:g}% (原 {old_txt})"
+                f"降价 -{pct:g}% · 原{old_txt}"
                 if isinstance(pct, (int, float)) and old_txt
                 else "降价捡漏"
             )
+            max_drop_w = max(90, px0 - mx - 14)
+            while len(drop_lbl) > 6 and _text_width(draw, drop_lbl, font_mod_tag) + 18 > max_drop_w:
+                drop_lbl = drop_lbl[:-2] + "…"
             dw, _ = _draw_pill(
                 draw,
                 mx,
@@ -667,12 +670,18 @@ def render_market_card_png(
                 pad_y=2,
                 radius=5,
             )
-            mx += dw + 10
+            mx += dw + 8
 
         method = str(item.get("method") or "市集上架")
         when = format_listing_time(item.get("indexed"))
-        meta_text = f"{method}  ·  {when}"
-        _draw_text_vcenter(draw, mx, meta_y, 22, meta_text, font_meta, TEXT_MUTED)
+        meta_limit = (px0 - 10) if price_sub else (cx1 - 18)
+        avail_meta_w = meta_limit - mx
+        if avail_meta_w >= 55:
+            meta_text = f"{method}  ·  {when}"
+            if _text_width(draw, meta_text, font_meta) > avail_meta_w:
+                meta_text = when
+            if _text_width(draw, meta_text, font_meta) <= avail_meta_w:
+                _draw_text_vcenter(draw, mx, meta_y, 22, meta_text, font_meta, TEXT_MUTED)
 
         # Row 3+: Mods list
         parsed_mods = layout["parsed_mods"]
