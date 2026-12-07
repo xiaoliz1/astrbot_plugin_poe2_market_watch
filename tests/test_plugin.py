@@ -46,7 +46,98 @@ def _install_optional_stubs() -> None:
         aiohttp_mod.WSServerHandshakeError = _WSServerHandshakeError
         aiohttp_mod.ClientTimeout = _ClientTimeout
         aiohttp_mod.ClientSession = _ClientSession
+
+        web_mod = types.ModuleType("aiohttp.web")
+
+        class _HTTPException(Exception):
+            pass
+
+        class _Response:
+            def __init__(
+                self,
+                *,
+                text: str = "",
+                status: int = 200,
+                content_type: str = "text/plain",
+                charset: str = "utf-8",
+                json_data: Any = None,
+            ) -> None:
+                self.text = text
+                self.status = status
+                self.content_type = content_type
+                self.charset = charset
+                self.json_data = json_data
+                self.cookies: dict[str, str] = {}
+
+            def set_cookie(self, name: str, value: str, **_kwargs: Any) -> None:
+                self.cookies[name] = value
+
+            def del_cookie(self, name: str) -> None:
+                self.cookies.pop(name, None)
+
+        class _Router:
+            def __init__(self) -> None:
+                self.routes: list[tuple[str, str, Any]] = []
+
+            def add_get(self, path: str, handler: Any) -> None:
+                self.routes.append(("GET", path, handler))
+
+            def add_post(self, path: str, handler: Any) -> None:
+                self.routes.append(("POST", path, handler))
+
+            def add_patch(self, path: str, handler: Any) -> None:
+                self.routes.append(("PATCH", path, handler))
+
+            def add_delete(self, path: str, handler: Any) -> None:
+                self.routes.append(("DELETE", path, handler))
+
+        class _Application:
+            def __init__(self, middlewares: list[Any] | None = None) -> None:
+                self.middlewares = middlewares or []
+                self.router = _Router()
+
+        class _AppRunner:
+            def __init__(self, app: Any, **_kwargs: Any) -> None:
+                self.app = app
+
+            async def setup(self) -> None:
+                pass
+
+            async def cleanup(self) -> None:
+                pass
+
+        class _TCPSite:
+            def __init__(self, runner: Any, host: str = "127.0.0.1", port: int = 8765) -> None:
+                self.runner = runner
+                self.host = host
+                self.port = port
+
+            async def start(self) -> None:
+                pass
+
+        def _json_response(data: Any, status: int = 200) -> _Response:
+            return _Response(
+                status=status,
+                content_type="application/json",
+                json_data=data,
+            )
+
+        def _middleware(fn: Any) -> Any:
+            return fn
+
+        web_mod.HTTPException = _HTTPException
+        web_mod.Response = _Response
+        web_mod.StreamResponse = _Response
+        web_mod.Request = object
+        web_mod.Application = _Application
+        web_mod.AppRunner = _AppRunner
+        web_mod.TCPSite = _TCPSite
+        web_mod.json_response = _json_response
+        web_mod.middleware = _middleware
+        aiohttp_mod.web = web_mod
+
         sys.modules["aiohttp"] = aiohttp_mod
+        sys.modules["aiohttp.web"] = web_mod
 
     if "astrbot" not in sys.modules:
         astrbot = types.ModuleType("astrbot")
@@ -496,10 +587,12 @@ class FakeTradeClient:
         return [self.fetch_db[i] for i in item_ids if i in self.fetch_db]
 
     async def stream_live_ids(
-        self, league: str, query_id: str, session_id: str
+        self, league: str, query_id: str, session_id: str, *, on_connected: Any = None
     ):
         if self.raise_ws_auth:
             raise SessionAuthError("401", status_code=401)
+        if callable(on_connected):
+            on_connected()
         for batch in self.live_batches:
             yield batch
 
@@ -858,6 +951,160 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertIn("已清除", clr_out[0])
             self.assertEqual(plugin._engine.runtime_session_id, "")
+        finally:
+            await plugin.terminate()
+
+    async def test_web_admin_server_auth_and_api_crud(self) -> None:
+        class FakeRequest:
+            def __init__(
+                self,
+                *,
+                method: str = "GET",
+                path: str = "/",
+                body: dict[str, Any] | None = None,
+                query: dict[str, str] | None = None,
+                match_info: dict[str, str] | None = None,
+                cookies: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> None:
+                self.method = method
+                self.path = path
+                self._body = body or {}
+                self.query = query or {}
+                self.match_info = match_info or {}
+                self.cookies = cookies or {}
+                self.headers = headers or {}
+
+            async def json(self) -> dict[str, Any]:
+                return self._body
+
+        ctx = Context()
+        cfg = AstrBotConfig(
+            {
+                "monitor_enabled": True,
+                "webui_enabled": False,
+                "webui_password": "secret-pass",
+            }
+        )
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        fake_client = FakeTradeClient()
+        item = _sample_fetch_entry(
+            "web_1",
+            account="Belton#3929",
+            name="Headhunter",
+            type_line="Heavy Belt",
+            rarity="Unique",
+            amount=100,
+            currency="divine",
+        )
+        fake_client.fetch_db = {"web_1": item}
+        fake_client.search_results["belton#3929"] = ("q_belton", ["web_1"])
+        plugin._client = fake_client  # type: ignore[assignment]
+        plugin._engine.client = fake_client  # type: ignore[assignment]
+
+        try:
+            await plugin._ensure_state_loaded()
+            srv = plugin._web_server
+
+            # 1. HTML index loads cleanly
+            idx_resp = await srv.handle_index(FakeRequest(path="/"))  # type: ignore[arg-type]
+            self.assertEqual(idx_resp.status, 200)
+            self.assertIn("PoE2 主播市集监控后台", idx_resp.text)
+
+            # 2. Auth middleware blocks unauthenticated /api/overview
+            unauth = await srv._auth_middleware(
+                FakeRequest(path="/api/overview"),  # type: ignore[arg-type]
+                srv.handle_overview,
+            )
+            self.assertEqual(unauth.status, 401)
+
+            # 3. Login with wrong password fails, right password sets cookie
+            bad_login = await srv.handle_login(
+                FakeRequest(method="POST", path="/api/login", body={"password": "wrong"})  # type: ignore[arg-type]
+            )
+            self.assertEqual(bad_login.status, 401)
+            ok_login = await srv.handle_login(
+                FakeRequest(method="POST", path="/api/login", body={"password": "secret-pass"})  # type: ignore[arg-type]
+            )
+            self.assertEqual(ok_login.status, 200)
+            auth_cookies = dict(ok_login.cookies)
+            self.assertTrue(bool(auth_cookies))
+
+            # 4. Authenticated overview succeeds
+            ov_resp = await srv._auth_middleware(
+                FakeRequest(path="/api/overview", cookies=auth_cookies),  # type: ignore[arg-type]
+                srv.handle_overview,
+            )
+            self.assertEqual(ov_resp.status, 200)
+            self.assertTrue(ov_resp.json_data["ok"])
+
+            # 5. Bulk import + manual check + feed
+            bulk_resp = await srv.handle_bulk_targets(
+                FakeRequest(
+                    method="POST",
+                    path="/api/targets/bulk",
+                    body={"text": "Belton#3929 | Belton | 做装大佬 | 5d | live"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertEqual(bulk_resp.json_data["added"], 1)
+
+            chk_resp = await srv.handle_check_target(
+                FakeRequest(
+                    method="POST",
+                    path="/api/targets/belton%233929/check",
+                    match_info={"key": "belton%233929"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertTrue(chk_resp.json_data["ok"])
+            self.assertEqual(len(chk_resp.json_data["listings"]), 1)
+
+            feed_resp = await srv.handle_feed(
+                FakeRequest(path="/api/feed", query={"group": "做装大佬"})  # type: ignore[arg-type]
+            )
+            self.assertEqual(len(feed_resp.json_data["data"]), 1)
+            self.assertEqual(feed_resp.json_data["data"][0]["item_name"], "猎首 · 重革腰带")
+
+            # 6. Web /lookup
+            lk_resp = await srv.handle_lookup(
+                FakeRequest(method="POST", path="/api/lookup", body={"query": "Belton", "limit": 5})  # type: ignore[arg-type]
+            )
+            self.assertTrue(lk_resp.json_data["ok"])
+            self.assertEqual(lk_resp.json_data["total"], 1)
+
+            # 7. Subscription edit + test push
+            plugin._subscriptions["qq:GroupMessage:999"] = ChatSubscription(
+                umo="qq:GroupMessage:999"
+            )
+            sub_edit = await srv.handle_edit_subscription(
+                FakeRequest(
+                    method="PATCH",
+                    path="/api/subscriptions/qq:GroupMessage:999",
+                    match_info={"umo": "qq:GroupMessage:999"},
+                    body={"subscribe_all": False, "groups": ["做装大佬"], "threshold": "2d"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertEqual(sub_edit.json_data["data"]["min_price_amount"], 2.0)
+
+            test_push = await srv.handle_test_subscription(
+                FakeRequest(
+                    method="POST",
+                    path="/api/subscriptions/qq:GroupMessage:999/test",
+                    match_info={"umo": "qq:GroupMessage:999"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertTrue(test_push.json_data["ok"])
+            self.assertEqual(len(ctx.sent), 1)
+
+            # 8. Session update via Web API
+            sess_resp = await srv.handle_set_session(
+                FakeRequest(
+                    method="POST",
+                    path="/api/session",
+                    body={"action": "set", "session_id": "POESESSID=web_sid_777"},
+                )  # type: ignore[arg-type]
+            )
+            self.assertTrue(sess_resp.json_data["ok"])
+            self.assertEqual(plugin._engine.runtime_session_id, "web_sid_777")
         finally:
             await plugin.terminate()
 

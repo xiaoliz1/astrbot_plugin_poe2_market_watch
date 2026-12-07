@@ -103,6 +103,32 @@
     "default": false,
     "hint": "公开大群建议开启，避免普通群友随意增删全局监控列表；订阅与查询指令所有群友可用。"
   },
+  "webui_enabled": {
+    "type": "bool",
+    "description": "启用内置 Web 管理后台",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "开启后浏览器可直接打开后台查看实时上架流、管理主播名单/QQ群订阅、在线商查及更新 POESESSID。"
+  },
+  "webui_host": {
+    "type": "string",
+    "description": "Web 后台监听地址",
+    "default": "127.0.0.1",
+    "hint": "仅本机访问保持 127.0.0.1；需要局域网或公网访问请改为 0.0.0.0（强烈建议同时设置 webui_password）。"
+  },
+  "webui_port": {
+    "type": "int",
+    "description": "Web 后台监听端口（1024-65535）",
+    "default": 8765,
+    "hint": "若端口被占用可改用其他端口，并在服务器防火墙放行对应 TCP 端口。"
+  },
+  "webui_password": {
+    "type": "string",
+    "description": "Web 后台访问密码（留空免登录）",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "公网开放 0.0.0.0 时强烈建议设置强密码，防止陌生人篡改监控名单或触发测试推送。"
+  },
   "proxy_url": {
     "type": "string",
     "description": "可选 HTTP 代理地址（如 http://127.0.0.1:7890）",

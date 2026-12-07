@@ -401,6 +401,11 @@ class MarketMonitorEngine:
                         target_key, query_id, new_ids, ctx=await self.refresh_league()
                     )
 
+                # Clean server-side WS close: wait before reconnecting to avoid tight loops.
+                if not self._stopped:
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2.0, 60.0)
+
             except asyncio.CancelledError:
                 self._active_live_keys.discard(target_key)
                 raise

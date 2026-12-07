@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PoE2 主播市集监控 · 管理后台</title>
+<style>
+  :root {
+    --bg: #0b0d13;
+    --bg-card: #141824;
+    --bg-card-2: #191e2d;
+    --bg-input: #0e111a;
+    --border: #262e42;
+    --gold: #c89b3c;
+    --gold-bright: #ffd166;
+    --text: #f0e8d8;
+    --muted: #8f9bb3;
+    --green: #3ddc97;
+    --red: #ff6b6b;
+    --blue: #7aa2ff;
+    --cyan: #5ce1e6;
+    --unique: #e89246;
+    --rare: #f5d878;
+    --magic: #8fb4ff;
+    --gem: #52d1c6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: radial-gradient(circle at 15% 0%, #1a1728 0%, var(--bg) 45%);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.5;
+  }
+  a { color: var(--gold-bright); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(14, 17, 26, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    width: 36px; height: 36px; border-radius: 9px;
+    background: linear-gradient(135deg, #c89b3c, #7a5818);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; color: #0b0d13; font-size: 16px;
+    box-shadow: 0 0 18px rgba(200, 155, 60, 0.25);
+  }
+  .brand h1 { font-size: 18px; letter-spacing: 0.3px; }
+  .brand .sub { font-size: 12px; color: var(--muted); }
+  .top-badges { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: #1d2334; border: 1px solid var(--border); color: var(--text);
+  }
+  .pill.gold { background: rgba(200,155,60,0.14); border-color: rgba(200,155,60,0.45); color: var(--gold-bright); }
+  .pill.green { background: rgba(61,220,151,0.12); border-color: rgba(61,220,151,0.4); color: var(--green); }
+  .pill.red { background: rgba(255,107,107,0.12); border-color: rgba(255,107,107,0.4); color: var(--red); }
+  .pill.blue { background: rgba(122,162,255,0.12); border-color: rgba(122,162,255,0.4); color: var(--blue); }
+
+  .container { max-width: 1320px; margin: 0 auto; padding: 20px 24px 60px; }
+
+  .banner-warn {
+    background: rgba(255, 107, 107, 0.1);
+    border: 1px solid rgba(255, 107, 107, 0.4);
+    border-left: 4px solid var(--red);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    font-size: 13px;
+    color: #ffb4b4;
+    display: none;
+  }
+  .banner-warn.show { display: block; }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .stat-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .stat-val { font-size: 22px; font-weight: 700; color: var(--text); }
+  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  .tabs {
+    display: flex; gap: 8px; flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 20px;
+    padding-bottom: 10px;
+  }
+  .tab-btn {
+    background: transparent; border: 1px solid transparent;
+    color: var(--muted); padding: 8px 16px; border-radius: 8px;
+    cursor: pointer; font-size: 14px; font-weight: 600; transition: all 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); background: var(--bg-card); }
+  .tab-btn.active {
+    background: rgba(200, 155, 60, 0.16);
+    border-color: rgba(200, 155, 60, 0.5);
+    color: var(--gold-bright);
+  }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .toolbar {
+    display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+    margin-bottom: 16px;
+  }
+  .input, select, textarea {
+    background: var(--bg-input); border: 1px solid var(--border);
+    color: var(--text); border-radius: 8px; padding: 8px 12px;
+    font-size: 13px; outline: none;
+  }
+  .input:focus, select:focus, textarea:focus { border-color: var(--gold); }
+  .btn {
+    background: #1f2638; border: 1px solid var(--border); color: var(--text);
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    font-weight: 600; transition: all 0.15s;
+  }
+  .btn:hover { background: #29324a; border-color: #3d4b6e; }
+  .btn.primary {
+    background: linear-gradient(135deg, #c89b3c, #9e7422);
+    border-color: #d9b056; color: #0c0e14;
+  }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger { background: rgba(255,107,107,0.14); border-color: rgba(255,107,107,0.45); color: #ff8e8e; }
+  .btn.danger:hover { background: rgba(255,107,107,0.24); }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  /* Feed Item Cards */
+  .feed-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+    gap: 14px;
+  }
+  .item-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex; gap: 14px;
+    transition: transform 0.12s, border-color 0.15s;
+  }
+  .item-card:hover { transform: translateY(-1px); }
+  .item-card.r-传奇 { border-color: rgba(232,146,70,0.45); border-left-color: var(--unique); }
+  .item-card.r-稀有 { border-color: rgba(245,216,120,0.4); border-left-color: var(--rare); }
+  .item-card.r-魔法 { border-color: rgba(143,180,255,0.4); border-left-color: var(--magic); }
+  .item-card.r-宝石 { border-color: rgba(82,209,198,0.4); border-left-color: var(--gem); }
+  .item-icon {
+    width: 76px; height: 76px; flex-shrink: 0;
+    background: #0a0c12; border: 1px solid var(--border); border-radius: 9px;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .item-icon img { max-width: 68px; max-height: 68px; object-fit: contain; }
+  .item-body { flex: 1; min-width: 0; }
+  .item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .item-name { font-size: 16px; font-weight: 700; word-break: break-word; }
+  .r-传奇 .item-name { color: var(--unique); }
+  .r-稀有 .item-name { color: var(--rare); }
+  .r-魔法 .item-name { color: var(--magic); }
+  .r-宝石 .item-name { color: var(--gem); }
+  .price-tag {
+    flex-shrink: 0; background: #261f12; border: 1px solid var(--gold);
+    color: var(--gold-bright); padding: 3px 9px; border-radius: 7px;
+    font-size: 13px; font-weight: 700; text-align: right;
+  }
+  .price-tag small { display: block; font-size: 11px; color: #ccb683; font-weight: 400; }
+  .item-meta { font-size: 12px; color: var(--muted); margin: 5px 0 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .mod-list { border-top: 1px solid #22293a; padding-top: 7px; display: flex; flex-direction: column; gap: 3px; }
+  .mod-line { font-size: 12.5px; color: #c4d4f2; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .mtag { padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .mtag.t1 { background: #3b2e12; color: #f8ce60; border: 1px solid #967628; }
+  .mtag.tier { background: #232a3c; color: #b5c3da; }
+  .mtag.cat { background: #183440; color: var(--cyan); }
+  .item-foot { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 11px 12px; text-align: left; border-bottom: 1px solid #202739; vertical-align: middle; }
+  th { color: var(--muted); font-size: 12px; font-weight: 600; background: #111520; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* Panel cards */
+  .panel {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; margin-bottom: 16px;
+  }
+  .panel h3 { font-size: 15px; margin-bottom: 12px; color: var(--gold-bright); }
+  .kv-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #202738; font-size: 13px; }
+  .kv-row:last-child { border-bottom: none; }
+  .kv-row span:first-child { color: var(--muted); }
+
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.72);
+    display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    background: var(--bg-card-2); border: 1px solid var(--border);
+    border-radius: 14px; padding: 22px; width: 100%; max-width: 540px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+  }
+  .modal h3 { font-size: 16px; margin-bottom: 14px; color: var(--gold-bright); }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field .input, .field select, .field textarea { width: 100%; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 200;
+    background: #1f273c; border: 1px solid var(--gold); color: var(--text);
+    padding: 10px 16px; border-radius: 10px; font-size: 13px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.45);
+    opacity: 0; transform: translateY(10px); transition: all 0.2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .empty { text-align: center; padding: 48px 20px; color: var(--muted); font-size: 14px; }
+  .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; user-select: none; }
+
+  @media (max-width: 640px) {
+    .feed-grid { grid-template-columns: 1fr; }
+    .container { padding: 14px; }
+    .topbar { padding: 10px 14px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="brand-mark">P2</div>
+    <div>
+      <h1>PoE2 主播市集监控后台</h1>
+      <div class="sub" id="topSub">正在连接插件状态…</div>
+    </div>
+  </div>
+  <div class="top-badges">
+    <span class="pill gold" id="badgeRegion">区服：-</span>
+    <span class="pill blue" id="badgeLeague">赛季：-</span>
+    <span class="pill green" id="badgeLive">实时：-</span>
+    <label class="switch" title="每15秒自动刷新数据">
+      <input type="checkbox" id="autoRefresh" checked> 自动刷新
+    </label>
+    <button class="btn sm" onclick="refreshAll()">刷新</button>
+    <button class="btn sm danger" id="btnLogout" style="display:none" onclick="doLogout()">退出</button>
+  </div>
+</div>
+
+<div class="container">
+  <div class="banner-warn" id="warnBanner"></div>
+
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">监控主播 / 启用</div>
+      <div class="stat-val" id="statTargets">-</div>
+      <div class="stat-sub" id="statGroups">分组：-</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">WebSocket 实时在线</div>
+      <div class="stat-val" id="statLive">-</div>
+      <div class="stat-sub" id="statSession">会话：-</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">参考汇率</div>
+      <div class="stat-val" id="statRate">-</div>
+      <div class="stat-sub" id="statChaosRate">-</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">已订阅 QQ 会话 / 累计推送</div>
+      <div class="stat-val" id="statSubs">-</div>
+      <div class="stat-sub" id="statNotified">累计推送：0 件</div>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="feed">🔥 实时上架流</button>
+    <button class="tab-btn" data-tab="targets">👀 监控名单</button>
+    <button class="tab-btn" data-tab="lookup">🔎 快捷商查</button>
+    <button class="tab-btn" data-tab="subs">💬 QQ 群订阅</button>
+    <button class="tab-btn" data-tab="system">⚙️ 系统与会话</button>
+  </div>
+
+  <!-- Tab 1: Feed -->
+  <div class="tab-pane active" id="pane-feed">
+    <div class="toolbar">
+      <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:220px" oninput="loadFeed()">
+      <select id="feedGroup" onchange="loadFeed()"><option value="">全部分组</option></select>
+      <select id="feedAccount" onchange="loadFeed()"><option value="">全部主播</option></select>
+      <select id="feedRarity" onchange="loadFeed()">
+        <option value="">全部稀有度</option>
+        <option value="传奇">传奇</option>
+        <option value="稀有">稀有</option>
+        <option value="魔法">魔法</option>
+        <option value="普通">普通</option>
+        <option value="宝石">宝石</option>
+        <option value="通货">通货</option>
+      </select>
+      <button class="btn" onclick="loadFeed()">刷新列表</button>
+    </div>
+    <div class="feed-grid" id="feedGrid"></div>
+  </div>
+
+  <!-- Tab 2: Targets -->
+  <div class="tab-pane" id="pane-targets">
+    <div class="toolbar">
+      <button class="btn primary" onclick="openTargetModal()">+ 添加监控目标</button>
+      <button class="btn" onclick="openBulkModal()">📋 批量导入</button>
+      <input class="input" id="targetSearch" placeholder="过滤账号 / 别名 / 分组…" oninput="renderTargets()">
+      <select id="targetGroupFilter" onchange="renderTargets()"><option value="">全部分组</option></select>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>主播 / 账号</th>
+            <th>分组</th>
+            <th>状态</th>
+            <th>单人门槛</th>
+            <th>在售缓存 / 累计推</th>
+            <th>最近检查</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="targetsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 3: Lookup -->
+  <div class="tab-pane" id="pane-lookup">
+    <div class="panel">
+      <h3>🔎 网页版 /商查（支持查任意未加入名单的账号）</h3>
+      <div class="toolbar" style="margin-bottom:0">
+        <input class="input" id="lookupQuery" placeholder="输入已监控别名或完整账号#编号（如 Belton#3929 或 锦鲤#2050）" style="flex:1;min-width:260px" onkeydown="if(event.key==='Enter')doLookup()">
+        <select id="lookupLimit">
+          <option value="5">最新 5 件</option>
+          <option value="8" selected>最新 8 件</option>
+          <option value="10">最新 10 件</option>
+        </select>
+        <button class="btn primary" id="btnLookup" onclick="doLookup()">立即查询</button>
+      </div>
+    </div>
+    <div id="lookupHeader" style="margin-bottom:12px"></div>
+    <div class="feed-grid" id="lookupGrid"></div>
+  </div>
+
+  <!-- Tab 4: Subscriptions -->
+  <div class="tab-pane" id="pane-subs">
+    <div class="toolbar">
+      <button class="btn" onclick="loadSubscriptions()">刷新订阅</button>
+      <span style="font-size:12px;color:var(--muted)">提示：新增 QQ 群订阅请在目标 QQ 群发送 <code>/市集订阅</code>，之后可在此随时可视化调整范围与价格门槛。</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>QQ 会话 UMO</th>
+            <th>订阅范围</th>
+            <th>最低价格门槛</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="subsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Tab 5: System -->
+  <div class="tab-pane" id="pane-system">
+    <div class="panel">
+      <h3>🔑 运行时 POESESSID 管理（国服必填 / 国际服开实时秒推）</h3>
+      <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px">
+        可直接粘贴浏览器 F12 Cookies 中的 <code>POESESSID</code> 值（支持带 <code>POESESSID=</code> 前缀）。提交后立即持久化并重新触发监控与实时 WebSocket，后台不会回显原始凭据。
+      </p>
+      <div class="toolbar" style="margin-bottom:0">
+        <input class="input" type="password" id="sessionInput" placeholder="粘贴新的 POESESSID…" style="flex:1;min-width:260px">
+        <button class="btn primary" onclick="saveSession()">保存并生效</button>
+        <button class="btn danger" onclick="clearSession()">清除运行时会话</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>📡 限流与连接健康度</h3>
+      <div id="systemDetails"></div>
+      <div class="toolbar" style="margin-top:14px;margin-bottom:0">
+        <button class="btn primary" onclick="refreshLeagueNow()">🔄 强制刷新赛季与汇率</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Login Modal -->
+<div class="modal-bg" id="loginModal">
+  <div class="modal" style="max-width:380px">
+    <h3>🔒 登录 PoE2 市集监控后台</h3>
+    <div class="field">
+      <label>访问密码（在 AstrBot 插件设置 webui_password 中配置）</label>
+      <input class="input" type="password" id="loginPassword" placeholder="请输入后台密码" onkeydown="if(event.key==='Enter')doLogin()">
+    </div>
+    <div id="loginError" style="color:var(--red);font-size:12px;margin-bottom:8px"></div>
+    <div class="modal-actions">
+      <button class="btn primary" onclick="doLogin()">登录</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add/Edit Target Modal -->
+<div class="modal-bg" id="targetModal">
+  <div class="modal">
+    <h3 id="targetModalTitle">添加监控目标</h3>
+    <input type="hidden" id="tmEditKey">
+    <div class="field">
+      <label>PoE2 账号（带 #四位数字，如 Belton#3929）</label>
+      <input class="input" id="tmAccount" placeholder="Account#1234">
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>主播别名</label>
+        <input class="input" id="tmAlias" placeholder="如 Belton">
+      </div>
+      <div class="field">
+        <label>分组</label>
+        <input class="input" id="tmGroup" placeholder="如 做装大佬" value="默认分组">
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>单人最低推送价（0 为不限）</label>
+        <input class="input" type="number" step="0.1" min="0" id="tmMinAmt" value="0">
+      </div>
+      <div class="field">
+        <label>门槛通货</label>
+        <select id="tmMinCur">
+          <option value="divine">神圣石 (d)</option>
+          <option value="exalted">崇高石 (e)</option>
+          <option value="chaos">混沌石 (c)</option>
+        </select>
+      </div>
+    </div>
+    <div class="field" style="display:flex;gap:18px;margin-top:8px">
+      <label class="switch"><input type="checkbox" id="tmLive"> 优先实时 WebSocket</label>
+      <label class="switch"><input type="checkbox" id="tmEnabled" checked> 启用监控</label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('targetModal')">取消</button>
+      <button class="btn primary" onclick="submitTargetModal()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bulk Import Modal -->
+<div class="modal-bg" id="bulkModal">
+  <div class="modal">
+    <h3>📋 批量导入监控名单</h3>
+    <div class="field">
+      <label>每行一条：<code>账号#编号 | 别名 | 分组 | 最低价(如2d/50e) | live</code></label>
+      <textarea class="input" id="bulkText" rows="9" placeholder="Belton#3929 | Belton | 做装大佬 | 5d | live"></textarea>
+    </div>
+    <div style="margin-bottom:8px">
+      <button class="btn sm" onclick="fillPopularCrafters()">✨ 一键填入国际服热门做装 YouTuber（13人）</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('bulkModal')">取消</button>
+      <button class="btn primary" onclick="submitBulk()">开始导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- Edit Subscription Modal -->
+<div class="modal-bg" id="subModal">
+  <div class="modal">
+    <h3>💬 编辑 QQ 会话订阅</h3>
+    <input type="hidden" id="smUmo">
+    <div class="field">
+      <label>会话标识</label>
+      <input class="input" id="smUmoShow" disabled>
+    </div>
+    <div class="field">
+      <label class="switch"><input type="checkbox" id="smAll" onchange="toggleSubScope()"> 订阅全部监控目标</label>
+    </div>
+    <div id="smScopeBox">
+      <div class="field">
+        <label>订阅分组（逗号分隔，如：做装大佬, 热门主播）</label>
+        <input class="input" id="smGroups" placeholder="做装大佬, 热门主播">
+      </div>
+      <div class="field">
+        <label>订阅指定账号 Key（逗号分隔，如：belton#3929）</label>
+        <input class="input" id="smAccounts" placeholder="belton#3929">
+      </div>
+    </div>
+    <div class="field">
+      <label>本会话最低价格门槛（例如：1d、50e、20c、0）</label>
+      <input class="input" id="smThreshold" placeholder="1d">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('subModal')">取消</button>
+      <button class="btn primary" onclick="submitSubModal()">保存订阅</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let stateOverview = null;
+let stateTargets = [];
+let stateSubs = [];
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
+  const res = await fetch(path, Object.assign({}, opts, {headers}));
+  if (res.status === 401 && path !== '/api/login') {
+    document.getElementById('loginModal').classList.add('show');
+    throw new Error('需要登录');
+  }
+  const data = await res.json().catch(() => ({ok: false, error: '无效响应'}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// Tabs
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('pane-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+async function checkAuthAndBoot() {
+  const st = await fetch('/api/auth/status').then(r => r.json());
+  document.getElementById('btnLogout').style.display = st.auth_required ? '' : 'none';
+  if (st.auth_required && !st.authenticated) {
+    document.getElementById('loginModal').classList.add('show');
+    return;
+  }
+  await refreshAll();
+}
+
+async function doLogin() {
+  const pwd = document.getElementById('loginPassword').value;
+  document.getElementById('loginError').textContent = '';
+  try {
+    await api('/api/login', {method: 'POST', body: JSON.stringify({password: pwd})});
+    closeModal('loginModal');
+    document.getElementById('loginPassword').value = '';
+    showToast('登录成功');
+    await refreshAll();
+  } catch (e) {
+    document.getElementById('loginError').textContent = e.message;
+  }
+}
+
+async function doLogout() {
+  await fetch('/api/logout', {method: 'POST'});
+  document.getElementById('loginModal').classList.add('show');
+}
+
+function fmtTime(iso) {
+  if (!iso) return '未知';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtModLine(raw) {
+  let text = String(raw || '');
+  const tags = [];
+  for (let i = 0; i < 2; i++) {
+    const m = text.match(/^\[([^\]]+)\]\s*/);
+    if (!m) break;
+    tags.push(m[1]);
+    text = text.slice(m[0].length);
+  }
+  const tagHtml = tags.map(t => {
+    const isT1 = /^[PS]1$/i.test(t);
+    const isTier = /^[PS]\d/i.test(t);
+    const cls = isT1 ? 't1' : (isTier ? 'tier' : 'cat');
+    return `<span class="mtag ${cls}">${esc(t)}</span>`;
+  }).join('');
+  return `<div class="mod-line">${tagHtml}<span>${esc(text)}</span></div>`;
+}
+
+function renderItemCard(it, showSeller = true) {
+  const rarity = it.rarity_zh || '物品';
+  const divEst = (it.divine_value && it.price_currency && !['divine','divineorb'].includes(String(it.price_currency).toLowerCase()) && it.divine_value >= 0.01)
+    ? `<small>≈ ${Number(it.divine_value).toFixed(2)} 神圣石</small>` : '';
+  const modsHtml = (it.mods || []).map(fmtModLine).join('');
+  const iconHtml = it.icon ? `<img src="${esc(it.icon)}" alt="" loading="lazy">` : `<span style="color:var(--muted);font-size:13px">${esc(rarity)}</span>`;
+  const sellerHtml = showSeller
+    ? `<span>👤 ${esc(it.display_seller || it.account || '')} ${it.group ? `<span class="pill" style="padding:1px 7px;font-size:11px">${esc(it.group)}</span>` : ''}</span>`
+    : `<span>${esc(it.method || '市集上架')}</span>`;
+  const linkHtml = it.trade_url ? `<a href="${esc(it.trade_url)}" target="_blank" rel="noopener">市集直达 ↗</a>` : '';
+  return `
+    <div class="item-card r-${esc(rarity)}">
+      <div class="item-icon">${iconHtml}</div>
+      <div class="item-body">
+        <div class="item-head">
+          <div class="item-name">${esc(it.item_name || '未知物品')}</div>
+          <div class="price-tag">${esc(it.price_text || '未标价')}${divEst}</div>
+        </div>
+        <div class="item-meta">
+          <span class="pill" style="padding:1px 7px;font-size:11px">${esc(rarity)}</span>
+          ${it.ilvl ? `<span>物等 ${esc(it.ilvl)}</span>` : ''}
+          ${it.corrupted ? `<span class="pill red" style="padding:1px 7px;font-size:11px">已腐化</span>` : ''}
+          <span>${esc(it.method || '')} · ${esc(fmtTime(it.indexed))}</span>
+        </div>
+        ${modsHtml ? `<div class="mod-list">${modsHtml}</div>` : ''}
+        <div class="item-foot">${sellerHtml}${linkHtml}</div>
+      </div>
+    </div>`;
+}
+
+async function loadOverview() {
+  const res = await api('/api/overview');
+  const d = res.data;
+  stateOverview = d;
+
+  document.getElementById('topSub').textContent = `${d.region_label} · ${d.server_base}`;
+  document.getElementById('badgeRegion').textContent = `区服：${d.region_label}`;
+  document.getElementById('badgeLeague').textContent = `赛季：${d.league || '未识别'}`;
+  document.getElementById('badgeLive').textContent = `实时在线：${d.active_live_count}/${Math.min(d.enabled_targets, d.live_max_accounts)}`;
+
+  const warnEl = document.getElementById('warnBanner');
+  if (d.warnings && d.warnings.length) {
+    warnEl.innerHTML = '<strong>⚠ 推送诊断提示：</strong> ' + d.warnings.map(esc).join(' ； ');
+    warnEl.classList.add('show');
+  } else {
+    warnEl.classList.remove('show');
+  }
+
+  document.getElementById('statTargets').textContent = `${d.enabled_targets} / ${d.total_targets}`;
+  document.getElementById('statGroups').textContent = d.groups.length ? `分组：${d.groups.join('、')}` : '暂无分组';
+  document.getElementById('statLive').textContent = `${d.active_live_count} 人`;
+  document.getElementById('statSession').textContent = d.session_invalid
+    ? '会话已失效（请更新）'
+    : (d.has_session ? `POESESSID 已配置（${d.session_source === 'runtime' ? '私聊/后台' : 'WebUI'}）` : '未配置 POESESSID');
+  document.getElementById('statRate').textContent = d.rates.divine_in_exalted > 0 ? `1 D ≈ ${d.rates.divine_in_exalted} E` : '暂无汇率';
+  document.getElementById('statChaosRate').textContent = d.rates.divine_in_chaos > 0 ? `1 D ≈ ${d.rates.divine_in_chaos} C` : (d.region === 'cn' ? '国服可在配置填参考汇率' : '-');
+  document.getElementById('statSubs').textContent = `${d.total_subscriptions} 个会话`;
+  document.getElementById('statNotified').textContent = `累计推送：${d.total_notified} 件`;
+
+  const sysRows = [
+    ['监控总开关', d.monitor_enabled ? '<span class="pill green">运行中</span>' : '<span class="pill red">未开启（在 AstrBot 插件设置开启）</span>'],
+    ['当前区服与域名', `${esc(d.region_label)}（${esc(d.server_base)}）`],
+    ['当前赛季', esc(d.league || '识别失败')],
+    ['轮询目标周期', `${d.poll_interval_seconds} 秒（自动遵循限流头错峰）`],
+    ['搜索限流状态', esc(d.rate_limit_search)],
+    ['详情限流状态', esc(d.rate_limit_fetch)],
+    ['实时连接状态', d.live_error ? `<span style="color:var(--red)">${esc(d.live_error)}</span>` : `在线 ${d.active_live_count} 人`],
+  ];
+  if (d.league_error) sysRows.push(['赛季识别告警', `<span style="color:var(--red)">${esc(d.league_error)}</span>`]);
+  document.getElementById('systemDetails').innerHTML = sysRows
+    .map(([k, v]) => `<div class="kv-row"><span>${k}</span><span>${v}</span></div>`).join('');
+
+  // Populate group selects
+  ['feedGroup', 'targetGroupFilter'].forEach(selId => {
+    const sel = document.getElementById(selId);
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">全部分组</option>' + d.groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+    sel.value = prev;
+  });
+}
+
+async function loadTargets() {
+  const res = await api('/api/targets');
+  stateTargets = res.data || [];
+  const acctSel = document.getElementById('feedAccount');
+  const prev = acctSel.value;
+  acctSel.innerHTML = '<option value="">全部主播</option>' + stateTargets.map(t => `<option value="${esc(t.key)}">${esc(t.display_name)}</option>`).join('');
+  acctSel.value = prev;
+  renderTargets();
+}
+
+function renderTargets() {
+  const q = (document.getElementById('targetSearch').value || '').trim().toLowerCase();
+  const grp = document.getElementById('targetGroupFilter').value;
+  const rows = stateTargets.filter(t => {
+    if (grp && t.group !== grp) return false;
+    if (q && !`${t.account} ${t.alias} ${t.group}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const tbody = document.getElementById('targetsBody');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无匹配的监控目标，点击上方「+ 添加监控目标」或「批量导入」。</td></tr>';
+    return;
+  }
+  const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
+  tbody.innerHTML = rows.map(t => {
+    const statusPill = !t.enabled
+      ? '<span class="pill">⏸ 已暂停</span>'
+      : (t.active_live ? '<span class="pill green">⚡ 实时在线</span>' : '<span class="pill blue">🔄 轮询中</span>');
+    const thresh = t.min_price_amount > 0 ? `≥ ${t.min_price_amount} ${curMap[t.min_price_currency] || t.min_price_currency}` : '不限';
+    const errHtml = t.last_error ? `<div style="color:var(--red);font-size:11px;margin-top:3px">⚠ ${esc(t.last_error)}</div>` : '';
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:700">${esc(t.alias || t.account)}</div>
+          <div style="font-size:12px;color:var(--muted)">${esc(t.account)} ${t.trade_url ? `<a href="${esc(t.trade_url)}" target="_blank">市集↗</a>` : ''}</div>
+          ${errHtml}
+        </td>
+        <td><span class="pill gold">${esc(t.group)}</span></td>
+        <td>${statusPill}</td>
+        <td>${esc(thresh)}</td>
+        <td>缓存 ${t.recent_count} / 已推 ${t.total_notified}</td>
+        <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(t.last_checked_at))}</td>
+        <td>
+          <div class="actions">
+            <button class="btn sm" onclick="checkTargetNow('${esc(t.key)}', this)">立即拉取</button>
+            <button class="btn sm" onclick="openTargetModal('${esc(t.key)}')">编辑</button>
+            <button class="btn sm" onclick="toggleTargetEnabled('${esc(t.key)}', ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
+            <button class="btn sm danger" onclick="deleteTarget('${esc(t.key)}', '${esc(t.display_name)}')">删除</button>
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+async function loadFeed() {
+  const params = new URLSearchParams();
+  const q = document.getElementById('feedSearch').value.trim();
+  const g = document.getElementById('feedGroup').value;
+  const a = document.getElementById('feedAccount').value;
+  const r = document.getElementById('feedRarity').value;
+  if (q) params.set('q', q);
+  if (g) params.set('group', g);
+  if (a) params.set('account', a);
+  if (r) params.set('rarity', r);
+  const res = await api('/api/feed?' + params.toString());
+  const grid = document.getElementById('feedGrid');
+  if (!res.data || !res.data.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无已采集的上架物品记录。添加监控目标并等待首轮采集（或点「立即拉取」）后将在此实时展示。</div>';
+    return;
+  }
+  grid.innerHTML = res.data.map(it => renderItemCard(it, true)).join('');
+}
+
+function openTargetModal(key = '') {
+  const t = key ? stateTargets.find(x => x.key === key) : null;
+  document.getElementById('targetModalTitle').textContent = t ? '编辑监控目标' : '添加监控目标';
+  document.getElementById('tmEditKey').value = t ? t.key : '';
+  document.getElementById('tmAccount').value = t ? t.account : '';
+  document.getElementById('tmAccount').disabled = !!t;
+  document.getElementById('tmAlias').value = t ? t.alias : '';
+  document.getElementById('tmGroup').value = t ? t.group : '默认分组';
+  document.getElementById('tmMinAmt').value = t ? t.min_price_amount : 0;
+  document.getElementById('tmMinCur').value = t ? t.min_price_currency : 'divine';
+  document.getElementById('tmLive').checked = t ? t.live : false;
+  document.getElementById('tmEnabled').checked = t ? t.enabled : true;
+  document.getElementById('targetModal').classList.add('show');
+}
+
+async function submitTargetModal() {
+  const editKey = document.getElementById('tmEditKey').value;
+  const payload = {
+    account: document.getElementById('tmAccount').value.trim(),
+    alias: document.getElementById('tmAlias').value.trim(),
+    group: document.getElementById('tmGroup').value.trim() || '默认分组',
+    min_price_amount: Number(document.getElementById('tmMinAmt').value || 0),
+    min_price_currency: document.getElementById('tmMinCur').value,
+    live: document.getElementById('tmLive').checked,
+    enabled: document.getElementById('tmEnabled').checked,
+  };
+  try {
+    if (editKey) {
+      await api('/api/targets/' + encodeURIComponent(editKey), {method: 'PATCH', body: JSON.stringify(payload)});
+      showToast('已更新监控目标');
+    } else {
+      await api('/api/targets', {method: 'POST', body: JSON.stringify(payload)});
+      showToast('已添加监控目标');
+    }
+    closeModal('targetModal');
+    await refreshAll();
+  } catch (e) { showToast('操作失败：' + e.message); }
+}
+
+function openBulkModal() {
+  document.getElementById('bulkModal').classList.add('show');
+}
+
+function fillPopularCrafters() {
+  document.getElementById('bulkText').value = [
+    'Belton#3929 | Belton | 做装大佬 | 5d | live',
+    'TwitchTVSpicysushi#7614 | SpicySushi | 做装大佬 | 5d | live',
+    'MazBro#8806 | MazBro | 做装大佬 | 2d | live',
+    'xthefarmerx#5994 | Farmer | 做装大佬 | 2d | live',
+    'Lolcohol#4777 | Lolcohol | 做装大佬 | 2d',
+    'Subtractem#5924 | Subtractem | 做装大佬 | 2d',
+    'fubgun#1755 | Fubgun | 热门主播 | 2d | live',
+    'Empyrian#4298 | Empy | 热门主播 | 2d',
+    'Crouching_Tuna#1733 | Tuna | 热门主播 | 2d',
+    'CaptainLance9#7822 | Lance | 热门主播 | 2d',
+    'Ghazzy#0404 | Ghazzy | 热门主播 | 2d',
+    'RueRue#0023 | 猫哥 | 热门主播 | 2d',
+    'SnooBAE85#3311 | SnooBAE | 热门主播 | 2d',
+  ].join('\n');
+}
+
+async function submitBulk() {
+  const text = document.getElementById('bulkText').value;
+  try {
+    const res = await api('/api/targets/bulk', {method: 'POST', body: JSON.stringify({text})});
+    closeModal('bulkModal');
+    showToast(`批量导入完成：新增 ${res.added} 人，更新 ${res.updated} 人`);
+    await refreshAll();
+  } catch (e) { showToast('导入失败：' + e.message); }
+}
+
+async function toggleTargetEnabled(key, enabled) {
+  try {
+    await api('/api/targets/' + encodeURIComponent(key), {method: 'PATCH', body: JSON.stringify({enabled})});
+    showToast(enabled ? '已启用监控' : '已暂停监控');
+    await refreshAll();
+  } catch (e) { showToast(e.message); }
+}
+
+async function deleteTarget(key, name) {
+  if (!confirm(`确定移除监控目标「${name}」吗？`)) return;
+  try {
+    await api('/api/targets/' + encodeURIComponent(key), {method: 'DELETE'});
+    showToast('已删除目标');
+    await refreshAll();
+  } catch (e) { showToast(e.message); }
+}
+
+async function checkTargetNow(key, btn) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = '拉取中…';
+  try {
+    const res = await api('/api/targets/' + encodeURIComponent(key) + '/check', {method: 'POST'});
+    showToast(`拉取成功，最新缓存 ${res.listings.length} 件`);
+    await refreshAll();
+  } catch (e) {
+    showToast('拉取失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function doLookup() {
+  const q = document.getElementById('lookupQuery').value.trim();
+  if (!q) return showToast('请输入账号或别名');
+  const btn = document.getElementById('btnLookup');
+  btn.disabled = true;
+  btn.textContent = '查询中…';
+  try {
+    const limit = Number(document.getElementById('lookupLimit').value || 8);
+    const res = await api('/api/lookup', {method: 'POST', body: JSON.stringify({query: q, limit})});
+    const addBtn = res.is_watched
+      ? '<span class="pill green">已在监控名单</span>'
+      : `<button class="btn primary sm" onclick="quickWatch('${esc(res.account)}')">+ 一键加入监控</button>`;
+    const link = res.trade_url ? `<a href="${esc(res.trade_url)}" target="_blank">打开市集 ↗</a>` : '';
+    document.getElementById('lookupHeader').innerHTML =
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div><strong>${esc(res.account)}</strong> · 赛季 ${esc(res.league)} · 共在售 <strong>${res.total}</strong> 件 ${link}</div>
+        <div>${addBtn}</div>
+      </div>`;
+    const grid = document.getElementById('lookupGrid');
+    grid.innerHTML = res.listings.length
+      ? res.listings.map(it => renderItemCard(it, false)).join('')
+      : '<div class="empty" style="grid-column:1/-1">该账号当前赛季市集暂无在售物品。</div>';
+  } catch (e) {
+    showToast('商查失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即查询';
+  }
+}
+
+async function quickWatch(account) {
+  try {
+    await api('/api/targets', {method: 'POST', body: JSON.stringify({account, group: '商查添加', enabled: true})});
+    showToast(`已将 ${account} 加入监控`);
+    await refreshAll();
+  } catch (e) { showToast(e.message); }
+}
+
+async function loadSubscriptions() {
+  const res = await api('/api/subscriptions');
+  stateSubs = res.data || [];
+  const tbody = document.getElementById('subsBody');
+  if (!stateSubs.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">暂无已订阅的 QQ 群或私聊，请先在 QQ 中发送 /市集订阅。</td></tr>';
+    return;
+  }
+  const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
+  tbody.innerHTML = stateSubs.map(s => {
+    const scope = s.subscribe_all
+      ? '<span class="pill green">全部目标</span>'
+      : [
+          s.groups.length ? `分组：${esc(s.groups.join('、'))}` : '',
+          s.accounts.length ? `指定：${esc(s.accounts.join('、'))}` : '',
+        ].filter(Boolean).join('；') || '空范围';
+    const thresh = s.min_price_amount > 0 ? `≥ ${s.min_price_amount} ${curMap[s.min_price_currency] || s.min_price_currency}` : '不限';
+    return `
+      <tr>
+        <td style="font-family:monospace;font-size:12.5px">${esc(s.umo)}</td>
+        <td>${scope}</td>
+        <td>${esc(thresh)}</td>
+        <td>
+          <div class="actions">
+            <button class="btn sm" onclick="openSubModal('${esc(s.umo)}')">编辑</button>
+            <button class="btn sm" onclick="testSub('${esc(s.umo)}', this)">测试推送</button>
+            <button class="btn sm danger" onclick="deleteSub('${esc(s.umo)}')">退订</button>
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+function toggleSubScope() {
+  document.getElementById('smScopeBox').style.display = document.getElementById('smAll').checked ? 'none' : 'block';
+}
+
+function openSubModal(umo) {
+  const s = stateSubs.find(x => x.umo === umo);
+  if (!s) return;
+  const suffix = {divine: 'd', exalted: 'e', chaos: 'c'}[s.min_price_currency] || 'd';
+  document.getElementById('smUmo').value = s.umo;
+  document.getElementById('smUmoShow').value = s.umo;
+  document.getElementById('smAll').checked = !!s.subscribe_all;
+  document.getElementById('smGroups').value = (s.groups || []).join(', ');
+  document.getElementById('smAccounts').value = (s.accounts || []).join(', ');
+  document.getElementById('smThreshold').value = s.min_price_amount > 0 ? `${s.min_price_amount}${suffix}` : '0';
+  toggleSubScope();
+  document.getElementById('subModal').classList.add('show');
+}
+
+async function submitSubModal() {
+  const umo = document.getElementById('smUmo').value;
+  const payload = {
+    subscribe_all: document.getElementById('smAll').checked,
+    groups: document.getElementById('smGroups').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    accounts: document.getElementById('smAccounts').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    threshold: document.getElementById('smThreshold').value.trim() || '0',
+  };
+  try {
+    await api('/api/subscriptions/' + encodeURIComponent(umo), {method: 'PATCH', body: JSON.stringify(payload)});
+    closeModal('subModal');
+    showToast('已保存订阅配置');
+    await loadSubscriptions();
+  } catch (e) { showToast(e.message); }
+}
+
+async function testSub(umo, btn) {
+  btn.disabled = true;
+  try {
+    await api('/api/subscriptions/' + encodeURIComponent(umo) + '/test', {method: 'POST'});
+    showToast('测试消息已发送到 QQ');
+  } catch (e) { showToast('测试推送失败：' + e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function deleteSub(umo) {
+  if (!confirm(`确定退订会话 ${umo} 吗？`)) return;
+  try {
+    await api('/api/subscriptions/' + encodeURIComponent(umo), {method: 'DELETE'});
+    showToast('已删除订阅');
+    await refreshAll();
+  } catch (e) { showToast(e.message); }
+}
+
+async function saveSession() {
+  const sid = document.getElementById('sessionInput').value.trim();
+  if (!sid) return showToast('请先输入 POESESSID');
+  try {
+    const res = await api('/api/session', {method: 'POST', body: JSON.stringify({action: 'set', session_id: sid})});
+    document.getElementById('sessionInput').value = '';
+    showToast(res.message || '已更新 POESESSID');
+    await loadOverview();
+  } catch (e) { showToast(e.message); }
+}
+
+async function clearSession() {
+  if (!confirm('确定清除运行时 POESESSID 吗？')) return;
+  try {
+    const res = await api('/api/session', {method: 'POST', body: JSON.stringify({action: 'clear'})});
+    showToast(res.message || '已清除');
+    await loadOverview();
+  } catch (e) { showToast(e.message); }
+}
+
+async function refreshLeagueNow() {
+  try {
+    const res = await api('/api/refresh-league', {method: 'POST'});
+    showToast(`已刷新赛季：${res.league}`);
+    await loadOverview();
+  } catch (e) { showToast('刷新失败：' + e.message); }
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSubscriptions()]);
+  } catch (e) {
+    if (e.message !== '需要登录') showToast('刷新异常：' + e.message);
+  }
+}
+
+setInterval(() => {
+  if (document.getElementById('autoRefresh').checked && !document.getElementById('loginModal').classList.contains('show')) {
+    refreshAll();
+  }
+}, 15000);
+
+checkAuthAndBoot();
+</script>
+</body>
+</html>

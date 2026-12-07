@@ -43,6 +43,7 @@ from .poe2_client import (
     region_label,
 )
 from .rate_limiter import TradeRateLimiter
+from .web_server import MarketWatchWebServer
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch")
 
@@ -55,7 +56,7 @@ KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.4.0",
+    "1.5.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -86,6 +87,7 @@ class Poe2MarketWatchPlugin(Star):
             targets=self._targets,
             subscriptions=self._subscriptions,
         )
+        self._web_server = MarketWatchWebServer(self)
         self._boot_task: asyncio.Task[None] | None = asyncio.create_task(
             self._bootstrap()
         )
@@ -99,12 +101,14 @@ class Poe2MarketWatchPlugin(Star):
     async def _bootstrap(self) -> None:
         await self._ensure_state_loaded()
         self._engine.start()
+        await self._web_server.start()
 
     async def terminate(self) -> None:
-        """Gracefully stop background tasks and close aiohttp sessions."""
+        """Gracefully stop background tasks, WebUI server, and aiohttp sessions."""
         if self._boot_task and not self._boot_task.done():
             self._boot_task.cancel()
             await asyncio.gather(self._boot_task, return_exceptions=True)
+        await self._web_server.stop()
         await self._engine.stop()
         await self._client.close()
 
@@ -398,6 +402,7 @@ class Poe2MarketWatchPlugin(Star):
             "• /市集最近 <账号或别名> [数量] ：查看某主播最近上架物品\n"
             "• /市集立即检查 <账号或别名> ：手动拉取一次该账号上架\n"
             "• /市集会话 <POESESSID> ：仅限私聊，快速更新国服/国际服 POESESSID\n"
+            "• /市集后台 ：查看内置 Web 管理后台状态与访问地址\n"
             "• /市集状态 ：查看区服、推送诊断、赛季、汇率、限流状态与本群订阅"
         )
 
@@ -796,6 +801,35 @@ class Poe2MarketWatchPlugin(Star):
             yield event.plain_result("保存退订更改失败，请稍后重试。")
             return
         yield event.plain_result(f"✅ 已更新退订设置。{remaining_msg}")
+
+    @filter.command("市集后台")
+    async def cmd_webui(self, event: AstrMessageEvent):
+        """查看内置 Web 管理后台的运行状态与访问地址。"""
+        await self._ensure_state_loaded()
+        if self._web_server.is_running:
+            has_pwd = bool(str(self._get_config("webui_password", "") or "").strip())
+            host = str(self._get_config("webui_host", "127.0.0.1") or "127.0.0.1")
+            port = self._web_server._bound_port
+            public_hint = (
+                f"\n外网/局域网访问请用：http://<服务器IP>:{port}"
+                if host in {"0.0.0.0", "::"}
+                else "\n当前仅监听本机 127.0.0.1；如需局域网/公网访问，请在插件配置将 webui_host 改为 0.0.0.0 并设置 webui_password。"
+            )
+            yield event.plain_result(
+                f"🖥 PoE2 市集监控 Web 管理后台：🟢 运行中\n"
+                f"访问地址：{self._web_server.bound_url}\n"
+                f"访问密码：{'已启用保护' if has_pwd else '未设置（公开访问）'}"
+                f"{public_hint}"
+            )
+            return
+        if self._web_server.last_start_error:
+            yield event.plain_result(
+                f"🖥 Web 管理后台启动异常：{self._web_server.last_start_error}"
+            )
+            return
+        yield event.plain_result(
+            "🖥 Web 管理后台当前未启用，请在 AstrBot 插件设置中开启 webui_enabled 并重载插件。"
+        )
 
     @filter.command("市集会话")
     async def cmd_set_session(self, event: AstrMessageEvent):
