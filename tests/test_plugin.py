@@ -212,10 +212,41 @@ def _install_optional_stubs() -> None:
         class Context:
             def __init__(self) -> None:
                 self.sent: list[tuple[str, MessageChain]] = []
+                self.registered_web_apis: list[tuple[str, Any, list[str], str]] = []
 
             async def send_message(self, umo: str, chain: MessageChain) -> bool:
                 self.sent.append((umo, chain))
                 return True
+
+            def register_web_api(
+                self, route: str, handler: Any, methods: list[str], desc: str
+            ) -> None:
+                self.registered_web_apis.append((route, handler, methods, desc))
+
+        web_api_mod = types.ModuleType("astrbot.api.web")
+
+        class _StubWebRequest:
+            def __init__(self) -> None:
+                self._json: dict[str, Any] = {}
+                self.query: dict[str, str] = {}
+
+            async def json(self, default: Any = None) -> Any:
+                return self._json if self._json is not None else default
+
+        _stub_web_request = _StubWebRequest()
+
+        def _json_response(data: Any = None, *, status_code: int = 200, **_kwargs: Any) -> dict[str, Any]:
+            return {"status_code": status_code, "body": data}
+
+        def _error_response(message: str, *, status_code: int = 400, data: Any = None, **_kwargs: Any) -> dict[str, Any]:
+            return {
+                "status_code": status_code,
+                "body": {"status": "error", "message": message, "data": data},
+            }
+
+        web_api_mod.request = _stub_web_request
+        web_api_mod.json_response = _json_response
+        web_api_mod.error_response = _error_response
 
         class Star:
             def __init__(self, context: Context) -> None:
@@ -249,6 +280,7 @@ def _install_optional_stubs() -> None:
         sys.modules["astrbot.api.event"] = event_mod
         sys.modules["astrbot.api.message_components"] = comp_mod
         sys.modules["astrbot.api.star"] = star_mod
+        sys.modules["astrbot.api.web"] = web_api_mod
 
 
 _install_optional_stubs()
@@ -1006,10 +1038,20 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             await plugin._ensure_state_loaded()
             srv = plugin._web_server
 
-            # 1. HTML index loads cleanly
+            # 1. HTML index loads cleanly from views/dashboard/index.html with AstrBot bridge
             idx_resp = await srv.handle_index(FakeRequest(path="/"))  # type: ignore[arg-type]
             self.assertEqual(idx_resp.status, 200)
-            self.assertIn("PoE2 主播市集监控后台", idx_resp.text)
+            self.assertIn("PoE2 主播市集监控", idx_resp.text)
+            self.assertIn("AstrBotPluginView", idx_resp.text)
+
+            # 1b. Native AstrBot sidebar Web APIs registered on context!
+            self.assertEqual(plugin._astrbot_web_api_count, 15)
+            registered_routes = {r[0]: r[1] for r in ctx.registered_web_apis}
+            self.assertIn("/astrbot_plugin_poe2_market_watch/overview", registered_routes)
+            self.assertIn("/astrbot_plugin_poe2_market_watch/targets/bulk", registered_routes)
+            native_ov = await registered_routes["/astrbot_plugin_poe2_market_watch/overview"]()
+            self.assertEqual(native_ov["status_code"], 200)
+            self.assertEqual(native_ov["body"]["status"], "ok")
 
             # 2. Auth middleware blocks unauthenticated /api/overview
             unauth = await srv._auth_middleware(
@@ -1046,30 +1088,33 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
                     body={"text": "Belton#3929 | Belton | 做装大佬 | 5d | live"},
                 )  # type: ignore[arg-type]
             )
-            self.assertEqual(bulk_resp.json_data["added"], 1)
+            self.assertEqual(bulk_resp.json_data["data"]["added"], 1)
 
             chk_resp = await srv.handle_check_target(
                 FakeRequest(
                     method="POST",
-                    path="/api/targets/belton%233929/check",
-                    match_info={"key": "belton%233929"},
+                    path="/api/targets/check",
+                    body={"key": "belton#3929"},
                 )  # type: ignore[arg-type]
             )
             self.assertTrue(chk_resp.json_data["ok"])
-            self.assertEqual(len(chk_resp.json_data["listings"]), 1)
+            self.assertEqual(len(chk_resp.json_data["data"]["listings"]), 1)
 
             feed_resp = await srv.handle_feed(
                 FakeRequest(path="/api/feed", query={"group": "做装大佬"})  # type: ignore[arg-type]
             )
-            self.assertEqual(len(feed_resp.json_data["data"]), 1)
-            self.assertEqual(feed_resp.json_data["data"][0]["item_name"], "猎首 · 重革腰带")
+            self.assertEqual(len(feed_resp.json_data["data"]["items"]), 1)
+            self.assertEqual(
+                feed_resp.json_data["data"]["items"][0]["item_name"],
+                "猎首 · 重革腰带",
+            )
 
             # 6. Web /lookup
             lk_resp = await srv.handle_lookup(
                 FakeRequest(method="POST", path="/api/lookup", body={"query": "Belton", "limit": 5})  # type: ignore[arg-type]
             )
             self.assertTrue(lk_resp.json_data["ok"])
-            self.assertEqual(lk_resp.json_data["total"], 1)
+            self.assertEqual(lk_resp.json_data["data"]["total"], 1)
 
             # 7. Subscription edit + test push
             plugin._subscriptions["qq:GroupMessage:999"] = ChatSubscription(
@@ -1077,10 +1122,14 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             )
             sub_edit = await srv.handle_edit_subscription(
                 FakeRequest(
-                    method="PATCH",
-                    path="/api/subscriptions/qq:GroupMessage:999",
-                    match_info={"umo": "qq:GroupMessage:999"},
-                    body={"subscribe_all": False, "groups": ["做装大佬"], "threshold": "2d"},
+                    method="POST",
+                    path="/api/subscriptions/edit",
+                    body={
+                        "umo": "qq:GroupMessage:999",
+                        "subscribe_all": False,
+                        "groups": ["做装大佬"],
+                        "threshold": "2d",
+                    },
                 )  # type: ignore[arg-type]
             )
             self.assertEqual(sub_edit.json_data["data"]["min_price_amount"], 2.0)
@@ -1088,8 +1137,8 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             test_push = await srv.handle_test_subscription(
                 FakeRequest(
                     method="POST",
-                    path="/api/subscriptions/qq:GroupMessage:999/test",
-                    match_info={"umo": "qq:GroupMessage:999"},
+                    path="/api/subscriptions/test",
+                    body={"umo": "qq:GroupMessage:999"},
                 )  # type: ignore[arg-type]
             )
             self.assertTrue(test_push.json_data["ok"])

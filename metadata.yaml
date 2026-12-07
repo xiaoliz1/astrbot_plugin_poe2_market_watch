@@ -1,8 +1,13 @@
 name: astrbot_plugin_poe2_market_watch
 display_name: PoE2 主播市集监控
 short_desc: 监控多位 PoE2 玩家/主播的市集新上架记录并推送到 QQ。
-desc: 面向 AstrBot 的 PoE2 国际服 / 腾讯国服双服市集上架监控插件，内置独立 Web 管理后台。支持批量监控多位主播/玩家的新上架物品、WebSocket 实时秒推与自动防限流轮询、PoE2 暗黑卡片 PNG 出图、别名分组、批量导入、价格门槛过滤与 /商查 快捷查询。
-version: v1.5.0
+desc: 面向 AstrBot 的 PoE2 国际服 / 腾讯国服双服市集上架监控插件，内嵌 AstrBot 侧边栏管理后台。支持批量监控多位主播/玩家的新上架物品、WebSocket 实时秒推与自动防限流轮询、PoE2 暗黑卡片 PNG 出图、别名分组、批量导入、价格门槛过滤与 /商查 快捷查询。
+version: v1.6.0
 author: xiaoliz1
 repo: https://github.com/xiaoliz1/astrbot_plugin_poe2_market_watch
 astrbot_version: ">=4.24.2,<5"
+views:
+  - name: dashboard
+    target: plugin_page
+    title: PoE2 市集监控
+    description: 实时上架流、主播名单、网页商查、QQ 群订阅与会话管理后台。

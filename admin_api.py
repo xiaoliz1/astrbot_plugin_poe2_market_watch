@@ -1,0 +1,749 @@
+"""Shared admin dashboard API logic and AstrBot native WebUI route registration."""
+
+from __future__ import annotations
+
+import copy
+import logging
+from typing import Any
+
+from .localization import canonical_currency, parse_price_threshold
+from .models import (
+    DEFAULT_GROUP,
+    WatchTarget,
+    clean_account_name,
+    normalize_account_key,
+    normalize_fetched_listing,
+    parse_bulk_targets,
+)
+from .poe2_client import (
+    TradeApiError,
+    build_trade_search_url,
+    region_label,
+    server_http_base,
+)
+
+LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.admin_api")
+
+PLUGIN_NAME = "astrbot_plugin_poe2_market_watch"
+
+
+class AdminApiError(RuntimeError):
+    """Expected API error with an HTTP status code."""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class MarketAdminService:
+    """Business logic shared by AstrBot native Plugin View APIs and optional standalone WebUI."""
+
+    def __init__(self, plugin: Any) -> None:
+        self.plugin = plugin
+
+    def _serialize_target(
+        self, target: WatchTarget, active_live: set[str]
+    ) -> dict[str, Any]:
+        league = target.league_name
+        if ":" in league and league.split(":", 1)[0] in {"cn", "international"}:
+            league = league.split(":", 1)[1]
+        region = self.plugin._engine.configured_region()
+        if target.recent_listings:
+            region = str(target.recent_listings[0].get("region") or region)
+        return {
+            "key": target.key,
+            "account": target.account,
+            "alias": target.alias,
+            "display_name": target.display_name,
+            "group": target.group,
+            "live": target.live,
+            "active_live": target.key in active_live,
+            "enabled": target.enabled,
+            "min_price_amount": target.min_price_amount,
+            "min_price_currency": target.min_price_currency,
+            "baseline_ready": target.baseline_ready,
+            "seen_count": len(target.seen_ids),
+            "recent_count": len(target.recent_listings),
+            "total_notified": target.total_notified,
+            "last_checked_at": target.last_checked_at,
+            "last_listing_at": target.last_listing_at,
+            "last_error": target.last_error,
+            "trade_url": build_trade_search_url(
+                league, target.last_query_id, region=region
+            ),
+        }
+
+    async def get_overview(self) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        engine = self.plugin._engine
+        region = engine.configured_region()
+        league = engine.current_league
+        rates = engine.current_rates
+        if not league:
+            try:
+                ctx = await engine.refresh_league()
+                league = ctx.league
+                rates = ctx.rates
+            except TradeApiError:
+                pass
+
+        async with self.plugin._state_lock:
+            targets = list(self.plugin._targets.values())
+            subs = list(self.plugin._subscriptions.values())
+            enabled_count = sum(1 for t in targets if t.enabled)
+            total_notified = sum(int(t.total_notified or 0) for t in targets)
+            groups = sorted({t.group for t in targets if t.group})
+
+        monitor_enabled = engine._bool_cfg("monitor_enabled", False)
+        live_enabled = engine._bool_cfg("live_search_enabled", True)
+        live_max = engine._int_cfg("live_search_max_accounts", 10, 1, 18)
+        poll_interval = engine._int_cfg("poll_interval_seconds", 180, 30, 3600)
+
+        runtime_sid = bool(engine.runtime_session_id)
+        cfg_sid = bool(engine.sanitize_session_id(engine._str_cfg("poe2_session_id", "")))
+        has_session = runtime_sid or cfg_sid
+        session_source = "runtime" if runtime_sid else ("config" if cfg_sid else "none")
+        active_live = sorted(engine.active_live_keys)
+
+        warnings: list[str] = []
+        if not monitor_enabled:
+            warnings.append("插件总开关 monitor_enabled 未开启（请在 AstrBot 插件设置中启用）")
+        if region == "cn" and not has_session:
+            warnings.append("国服市集必须配置有效的 POESESSID 才能拉取与监控")
+        if enabled_count == 0:
+            warnings.append("尚未添加任何监控目标")
+        if not subs:
+            warnings.append("尚未有任何 QQ 群/私聊订阅（请在目标 QQ 群发送 /市集订阅）")
+        if has_session and engine.session_invalid:
+            warnings.append("当前 POESESSID 已失效，请在系统页更新")
+
+        return {
+            "monitor_enabled": monitor_enabled,
+            "region": region,
+            "region_label": region_label(region),
+            "server_base": server_http_base(region),
+            "league": league,
+            "rates": {
+                "divine_in_exalted": round(rates.divine_in_exalted, 2),
+                "divine_in_chaos": round(rates.divine_in_chaos, 2),
+            },
+            "has_session": has_session,
+            "session_source": session_source,
+            "session_invalid": engine.session_invalid,
+            "live_enabled": live_enabled,
+            "live_max_accounts": live_max,
+            "active_live_count": len(active_live),
+            "active_live_keys": active_live,
+            "live_error": engine.last_live_error,
+            "league_error": self.plugin._client.last_league_error,
+            "poll_interval_seconds": poll_interval,
+            "rate_limit_search": self.plugin._rate_limiter.status_summary("search"),
+            "rate_limit_fetch": self.plugin._rate_limiter.status_summary("fetch"),
+            "total_targets": len(targets),
+            "enabled_targets": enabled_count,
+            "total_subscriptions": len(subs),
+            "total_notified": total_notified,
+            "groups": groups,
+            "warnings": warnings,
+        }
+
+    async def refresh_league(self) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        try:
+            ctx = await self.plugin._engine.refresh_league(force=True)
+            self.plugin._engine.trigger_reconcile()
+            return {
+                "league": ctx.league,
+                "region": ctx.region,
+                "rates": {
+                    "divine_in_exalted": round(ctx.rates.divine_in_exalted, 2),
+                    "divine_in_chaos": round(ctx.rates.divine_in_chaos, 2),
+                },
+            }
+        except TradeApiError as exc:
+            raise AdminApiError(str(exc), status_code=502) from exc
+
+    async def set_session(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        action = str(body.get("action", "set") or "set").strip().lower()
+        if action == "clear":
+            self.plugin._engine.set_runtime_session_id("")
+            await self.plugin.put_kv_data("market_watch_runtime_session", "")
+            self.plugin._engine.trigger_reconcile()
+            return {"message": "已清除运行时 POESESSID"}
+
+        raw_sid = str(body.get("session_id", "") or "").strip()
+        cleaned = self.plugin._engine.set_runtime_session_id(raw_sid)
+        if not cleaned:
+            raise AdminApiError("POESESSID 格式无效", status_code=400)
+        await self.plugin.put_kv_data("market_watch_runtime_session", cleaned)
+        self.plugin._engine.trigger_reconcile()
+        return {"message": "已更新 POESESSID 并重新触发监听"}
+
+    async def list_targets(self) -> list[dict[str, Any]]:
+        await self.plugin._ensure_state_loaded()
+        active_live = self.plugin._engine.active_live_keys
+        async with self.plugin._state_lock:
+            return [
+                self._serialize_target(t, active_live)
+                for t in sorted(
+                    self.plugin._targets.values(),
+                    key=lambda x: (x.group, (x.alias or x.account).casefold()),
+                )
+            ]
+
+    async def upsert_target(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        account = clean_account_name(body.get("account", ""))
+        if not account:
+            raise AdminApiError("账号不能为空", status_code=400)
+
+        alias = str(body.get("alias", "") or "").strip()[:40]
+        group = (
+            str(body.get("group", DEFAULT_GROUP) or DEFAULT_GROUP).strip()[:32]
+            or DEFAULT_GROUP
+        )
+        live = bool(body.get("live", False))
+        enabled = bool(body.get("enabled", True))
+        try:
+            min_amt = max(0.0, float(body.get("min_price_amount", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            min_amt = 0.0
+        min_cur = canonical_currency(str(body.get("min_price_currency", "divine")))
+        if min_cur not in {"divine", "exalted", "chaos"}:
+            min_cur = "divine"
+
+        key = normalize_account_key(account)
+        async with self.plugin._state_lock:
+            existed = self.plugin._targets.get(key)
+            if existed is not None:
+                existed.account = account
+                existed.alias = alias
+                existed.group = group
+                existed.live = live
+                existed.enabled = enabled
+                existed.min_price_amount = min_amt
+                existed.min_price_currency = min_cur
+                existed.from_preset = False
+                saved_target = copy.deepcopy(existed)
+            else:
+                target = WatchTarget(
+                    account=account,
+                    alias=alias,
+                    group=group,
+                    live=live,
+                    enabled=enabled,
+                    min_price_amount=min_amt,
+                    min_price_currency=min_cur,
+                )
+                self.plugin._targets[key] = target
+                saved_target = copy.deepcopy(target)
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("持久化保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return self._serialize_target(saved_target, self.plugin._engine.active_live_keys)
+
+    async def bulk_targets(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        text = str(body.get("text", "") or "")
+        parsed = parse_bulk_targets(text, from_preset=False)
+        if not parsed:
+            raise AdminApiError("未解析到有效的账号行", status_code=400)
+
+        added = 0
+        updated = 0
+        async with self.plugin._state_lock:
+            for item in parsed:
+                existed = self.plugin._targets.get(item.key)
+                if existed is None:
+                    self.plugin._targets[item.key] = item
+                    added += 1
+                else:
+                    if item.alias:
+                        existed.alias = item.alias
+                    if item.group != DEFAULT_GROUP or not existed.group:
+                        existed.group = item.group
+                    existed.live = item.live
+                    if item.min_price_amount > 0:
+                        existed.min_price_amount = item.min_price_amount
+                        existed.min_price_currency = item.min_price_currency
+                    existed.enabled = True
+                    existed.from_preset = False
+                    updated += 1
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("批量保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return {"added": added, "updated": updated}
+
+    async def edit_target(self, key_raw: str, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        key = normalize_account_key(key_raw or body.get("key", ""))
+        if not key:
+            raise AdminApiError("缺少目标账号 key", status_code=400)
+        async with self.plugin._state_lock:
+            target = self.plugin._targets.get(key)
+            if target is None:
+                raise AdminApiError("目标不存在", status_code=404)
+            if "alias" in body:
+                target.alias = str(body["alias"] or "").strip()[:40]
+            if "group" in body:
+                target.group = (
+                    str(body["group"] or DEFAULT_GROUP).strip()[:32] or DEFAULT_GROUP
+                )
+            if "live" in body:
+                target.live = bool(body["live"])
+            if "enabled" in body:
+                target.enabled = bool(body["enabled"])
+            if "min_price_amount" in body:
+                try:
+                    target.min_price_amount = max(
+                        0.0, float(body["min_price_amount"] or 0.0)
+                    )
+                except (TypeError, ValueError):
+                    pass
+            if "min_price_currency" in body:
+                cur = canonical_currency(str(body["min_price_currency"]))
+                if cur in {"divine", "exalted", "chaos"}:
+                    target.min_price_currency = cur
+            target.from_preset = False
+            snapshot = copy.deepcopy(target)
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return self._serialize_target(snapshot, self.plugin._engine.active_live_keys)
+
+    async def delete_target(self, key_raw: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        key = normalize_account_key(key_raw)
+        if not key:
+            raise AdminApiError("缺少目标账号 key", status_code=400)
+        async with self.plugin._state_lock:
+            removed = self.plugin._targets.pop(key, None)
+            if removed is None:
+                raise AdminApiError("目标不存在", status_code=404)
+            for sub in self.plugin._subscriptions.values():
+                if key in sub.accounts:
+                    sub.accounts = [a for a in sub.accounts if a != key]
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("删除保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return {"deleted": key}
+
+    async def check_target(self, key_raw: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        key = normalize_account_key(key_raw)
+        if not key:
+            raise AdminApiError("缺少目标账号 key", status_code=400)
+        async with self.plugin._state_lock:
+            if key not in self.plugin._targets:
+                raise AdminApiError("目标不存在", status_code=404)
+
+        try:
+            ctx = await self.plugin._engine.refresh_league()
+            await self.plugin._engine.poll_target(key, ctx=ctx, refresh_recent=True)
+        except TradeApiError as exc:
+            raise AdminApiError(str(exc), status_code=502) from exc
+
+        async with self.plugin._state_lock:
+            target = copy.deepcopy(self.plugin._targets.get(key))
+        if target is None:
+            raise AdminApiError("目标已被删除", status_code=404)
+        if target.last_error:
+            raise AdminApiError(target.last_error, status_code=502)
+        return {
+            "target": self._serialize_target(target, self.plugin._engine.active_live_keys),
+            "listings": target.recent_listings,
+        }
+
+    async def get_feed(
+        self,
+        *,
+        group: str = "",
+        account: str = "",
+        rarity: str = "",
+        q: str = "",
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        group_filter = str(group or "").strip().casefold()
+        account_filter = normalize_account_key(account)
+        rarity_filter = str(rarity or "").strip().casefold()
+        search_q = str(q or "").strip().casefold()
+        safe_limit = max(1, min(200, int(limit or 60)))
+
+        default_region = self.plugin._engine.configured_region()
+        items: list[dict[str, Any]] = []
+        async with self.plugin._state_lock:
+            for target in self.plugin._targets.values():
+                if group_filter and target.group.casefold() != group_filter:
+                    continue
+                if account_filter and target.key != account_filter:
+                    continue
+                for listing in target.recent_listings:
+                    if (
+                        rarity_filter
+                        and str(listing.get("rarity_zh", "")).casefold() != rarity_filter
+                    ):
+                        continue
+                    if search_q:
+                        haystack = " ".join(
+                            [
+                                str(listing.get("item_name", "")),
+                                str(listing.get("account", "")),
+                                str(target.alias),
+                                " ".join(listing.get("mods") or []),
+                            ]
+                        ).casefold()
+                        if search_q not in haystack:
+                            continue
+                    enriched = dict(listing)
+                    enriched["target_key"] = target.key
+                    enriched["display_seller"] = target.display_name
+                    enriched["group"] = target.group
+                    reg = str(enriched.get("region") or default_region)
+                    lg = str(enriched.get("league") or target.league_name or "")
+                    if ":" in lg and lg.split(":", 1)[0] in {"cn", "international"}:
+                        lg = lg.split(":", 1)[1]
+                    enriched["trade_url"] = build_trade_search_url(
+                        lg,
+                        str(enriched.get("query_id") or target.last_query_id),
+                        region=reg,
+                    )
+                    items.append(enriched)
+
+        items.sort(key=lambda x: str(x.get("indexed") or ""), reverse=True)
+        return {"items": items[:safe_limit], "total": len(items)}
+
+    async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        query = str(body.get("query", "") or "").strip()
+        if not query:
+            raise AdminApiError("请输入账号或别名", status_code=400)
+        try:
+            limit = max(1, min(10, int(body.get("limit", 6) or 6)))
+        except (TypeError, ValueError):
+            limit = 6
+
+        async with self.plugin._state_lock:
+            watched = self.plugin._find_target_locked(query)
+            account_name = (
+                watched.account if watched is not None else clean_account_name(query)
+            )
+            is_watched = watched is not None
+
+        try:
+            ctx = await self.plugin._engine.refresh_league()
+            session_id = self.plugin._engine._active_session_id()
+            query_id, item_ids, total = await self.plugin._client.search_account_listings(
+                ctx.league, account_name, session_id=session_id
+            )
+        except TradeApiError as exc:
+            raise AdminApiError(str(exc), status_code=502) from exc
+
+        trade_url = build_trade_search_url(ctx.league, query_id, region=ctx.region)
+        if not item_ids:
+            return {
+                "account": account_name,
+                "is_watched": is_watched,
+                "league": ctx.league,
+                "region": ctx.region,
+                "total": 0,
+                "trade_url": trade_url,
+                "listings": [],
+            }
+
+        try:
+            raw_entries = await self.plugin._client.fetch_listings(
+                query_id, item_ids[:limit], session_id=session_id, max_items=limit
+            )
+        except TradeApiError as exc:
+            raise AdminApiError(str(exc), status_code=502) from exc
+
+        temp_target = WatchTarget(account=account_name, group="商查")
+        max_mods = int(self.plugin._get_config("max_mods_per_item", 4) or 4)
+        listings = []
+        for entry in raw_entries:
+            norm = normalize_fetched_listing(
+                entry,
+                target=temp_target,
+                league=ctx.league,
+                query_id=query_id,
+                rates=ctx.rates,
+                max_mods=max_mods,
+                region=ctx.region,
+            )
+            if norm is not None:
+                norm["trade_url"] = trade_url
+                listings.append(norm)
+
+        return {
+            "account": account_name,
+            "is_watched": is_watched,
+            "league": ctx.league,
+            "region": ctx.region,
+            "total": total,
+            "trade_url": trade_url,
+            "listings": listings,
+        }
+
+    async def list_subscriptions(self) -> list[dict[str, Any]]:
+        await self.plugin._ensure_state_loaded()
+        async with self.plugin._state_lock:
+            return [
+                s.to_dict()
+                for s in sorted(
+                    self.plugin._subscriptions.values(), key=lambda x: x.umo
+                )
+            ]
+
+    async def edit_subscription(self, umo_raw: str, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        umo = str(umo_raw or body.get("umo", "") or "").strip()
+        if not umo:
+            raise AdminApiError("缺少订阅会话 UMO", status_code=400)
+        async with self.plugin._state_lock:
+            sub = self.plugin._subscriptions.get(umo)
+            if sub is None:
+                raise AdminApiError("订阅会话不存在", status_code=404)
+            if "subscribe_all" in body:
+                sub.subscribe_all = bool(body["subscribe_all"])
+            if "groups" in body and isinstance(body["groups"], list):
+                sub.groups = sorted(
+                    {str(g).strip() for g in body["groups"] if str(g).strip()}
+                )
+            if "accounts" in body and isinstance(body["accounts"], list):
+                sub.accounts = sorted(
+                    {
+                        normalize_account_key(str(a))
+                        for a in body["accounts"]
+                        if str(a).strip()
+                    }
+                )
+            if "threshold" in body:
+                parsed = parse_price_threshold(str(body["threshold"]))
+                if parsed is not None:
+                    sub.min_price_amount, sub.min_price_currency = parsed
+            else:
+                if "min_price_amount" in body:
+                    try:
+                        sub.min_price_amount = max(
+                            0.0, float(body["min_price_amount"] or 0.0)
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                if "min_price_currency" in body:
+                    cur = canonical_currency(str(body["min_price_currency"]))
+                    if cur in {"divine", "exalted", "chaos"}:
+                        sub.min_price_currency = cur
+            if "include_unpriced" in body:
+                sub.include_unpriced = bool(body["include_unpriced"])
+            snapshot = sub.to_dict()
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("保存订阅失败", status_code=500)
+        return snapshot
+
+    async def delete_subscription(self, umo_raw: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        umo = str(umo_raw or "").strip()
+        if not umo:
+            raise AdminApiError("缺少订阅会话 UMO", status_code=400)
+        async with self.plugin._state_lock:
+            removed = self.plugin._subscriptions.pop(umo, None)
+            if removed is None:
+                raise AdminApiError("订阅会话不存在", status_code=404)
+            ok = await self.plugin._save_state_locked()
+        if not ok:
+            raise AdminApiError("删除失败", status_code=500)
+        return {"deleted": umo}
+
+    async def test_subscription(self, umo_raw: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        umo = str(umo_raw or "").strip()
+        if not umo:
+            raise AdminApiError("缺少订阅会话 UMO", status_code=400)
+        async with self.plugin._state_lock:
+            if umo not in self.plugin._subscriptions:
+                raise AdminApiError("订阅会话不存在", status_code=404)
+        srv = region_label(self.plugin._engine.configured_region())
+        ok = await self.plugin._send_notice_to_chat(
+            umo,
+            f"🔔 PoE2 主播市集监控（{srv}）后台测试推送成功！本会话推送通道正常。",
+            [],
+            None,
+        )
+        if not ok:
+            raise AdminApiError("AstrBot 发送测试消息失败", status_code=502)
+        return {"sent": True}
+
+
+def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
+    """Register native AstrBot Plugin View Web APIs via ``context.register_web_api``.
+
+    Mounted by AstrBot under ``/api/v1/plugins/extensions/astrbot_plugin_poe2_market_watch/*``,
+    automatically secured by AstrBot's built-in dashboard auth and called from
+    ``views/dashboard/index.html`` via ``window.AstrBotPluginView``.
+    """
+    register_fn = getattr(context, "register_web_api", None)
+    if not callable(register_fn):
+        return 0
+
+    try:
+        from astrbot.api.web import error_response, json_response, request as web_request
+    except ImportError:
+        # Older AstrBot or test environment without astrbot.api.web
+        return 0
+
+    def _ok(data: Any) -> Any:
+        return json_response({"status": "ok", "data": data})
+
+    def _err(exc: Exception) -> Any:
+        if isinstance(exc, AdminApiError):
+            return error_response(str(exc), status_code=exc.status_code)
+        LOGGER.exception("AstrBot 插件 Web API 异常")
+        return error_response(f"服务器内部错误：{str(exc)[:200]}", status_code=500)
+
+    async def _read_body() -> dict[str, Any]:
+        data = await web_request.json({})
+        return data if isinstance(data, dict) else {}
+
+    async def api_overview():
+        try:
+            return _ok(await service.get_overview())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_refresh_league():
+        try:
+            return _ok(await service.refresh_league())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_session():
+        try:
+            return _ok(await service.set_session(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets():
+        try:
+            return _ok(await service.list_targets())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_upsert():
+        try:
+            return _ok(await service.upsert_target(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_bulk():
+        try:
+            return _ok(await service.bulk_targets(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_edit():
+        try:
+            body = await _read_body()
+            return _ok(await service.edit_target(str(body.get("key", "")), body))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_delete():
+        try:
+            body = await _read_body()
+            return _ok(await service.delete_target(str(body.get("key", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_check():
+        try:
+            body = await _read_body()
+            return _ok(await service.check_target(str(body.get("key", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_feed():
+        try:
+            q = web_request.query
+            try:
+                limit = int(q.get("limit", "60") or 60)
+            except ValueError:
+                limit = 60
+            return _ok(
+                await service.get_feed(
+                    group=str(q.get("group", "") or ""),
+                    account=str(q.get("account", "") or ""),
+                    rarity=str(q.get("rarity", "") or ""),
+                    q=str(q.get("q", "") or ""),
+                    limit=limit,
+                )
+            )
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_lookup():
+        try:
+            return _ok(await service.lookup_account(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_subscriptions():
+        try:
+            return _ok(await service.list_subscriptions())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_subscriptions_edit():
+        try:
+            body = await _read_body()
+            return _ok(await service.edit_subscription(str(body.get("umo", "")), body))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_subscriptions_delete():
+        try:
+            body = await _read_body()
+            return _ok(await service.delete_subscription(str(body.get("umo", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_subscriptions_test():
+        try:
+            body = await _read_body()
+            return _ok(await service.test_subscription(str(body.get("umo", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    routes: list[tuple[str, Any, list[str], str]] = [
+        (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
+        (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
+        (f"/{PLUGIN_NAME}/session", api_session, ["POST"], "更新或清除运行时 POESESSID"),
+        (f"/{PLUGIN_NAME}/targets", api_targets, ["GET"], "获取监控主播名单"),
+        (f"/{PLUGIN_NAME}/targets/upsert", api_targets_upsert, ["POST"], "添加或更新监控目标"),
+        (f"/{PLUGIN_NAME}/targets/bulk", api_targets_bulk, ["POST"], "批量导入监控名单"),
+        (f"/{PLUGIN_NAME}/targets/edit", api_targets_edit, ["POST"], "编辑监控目标"),
+        (f"/{PLUGIN_NAME}/targets/delete", api_targets_delete, ["POST"], "删除监控目标"),
+        (f"/{PLUGIN_NAME}/targets/check", api_targets_check, ["POST"], "手动拉取指定目标上架"),
+        (f"/{PLUGIN_NAME}/feed", api_feed, ["GET"], "获取实时上架动态流"),
+        (f"/{PLUGIN_NAME}/lookup", api_lookup, ["POST"], "网页版快捷商查"),
+        (f"/{PLUGIN_NAME}/subscriptions", api_subscriptions, ["GET"], "获取 QQ 群订阅列表"),
+        (f"/{PLUGIN_NAME}/subscriptions/edit", api_subscriptions_edit, ["POST"], "编辑 QQ 群订阅"),
+        (f"/{PLUGIN_NAME}/subscriptions/delete", api_subscriptions_delete, ["POST"], "删除 QQ 群订阅"),
+        (f"/{PLUGIN_NAME}/subscriptions/test", api_subscriptions_test, ["POST"], "测试 QQ 群推送"),
+    ]
+
+    for route, handler, methods, desc in routes:
+        register_fn(route, handler, methods, desc)
+    LOGGER.info("已向 AstrBot 侧边栏面板注册 %d 个 Web API 路由。", len(routes))
+    return len(routes)

@@ -13,6 +13,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context, Star, register
 
+from .admin_api import MarketAdminService, register_astrbot_web_apis
 from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import (
     format_recent_listings,
@@ -56,7 +57,7 @@ KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.5.0",
+    "1.6.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -87,7 +88,11 @@ class Poe2MarketWatchPlugin(Star):
             targets=self._targets,
             subscriptions=self._subscriptions,
         )
-        self._web_server = MarketWatchWebServer(self)
+        self._admin_service = MarketAdminService(self)
+        self._astrbot_web_api_count = register_astrbot_web_apis(
+            context, self._admin_service
+        )
+        self._web_server = MarketWatchWebServer(self, self._admin_service)
         self._boot_task: asyncio.Task[None] | None = asyncio.create_task(
             self._bootstrap()
         )
@@ -804,32 +809,22 @@ class Poe2MarketWatchPlugin(Star):
 
     @filter.command("市集后台")
     async def cmd_webui(self, event: AstrMessageEvent):
-        """查看内置 Web 管理后台的运行状态与访问地址。"""
+        """查看 AstrBot 侧边栏内嵌后台与可选独立 Web 后台状态。"""
         await self._ensure_state_loaded()
+        lines = [
+            "🖥 PoE2 市集监控管理后台",
+            f"AstrBot 侧边栏入口：{'🟢 已注册（在 AstrBot WebUI 左侧「扩展功能」→「PoE2 市集监控」打开，已注册 ' + str(self._astrbot_web_api_count) + ' 个接口）' if self._astrbot_web_api_count else 'ℹ 请确保 AstrBot 版本支持插件视图（views）并刷新页面'}",
+        ]
         if self._web_server.is_running:
             has_pwd = bool(str(self._get_config("webui_password", "") or "").strip())
-            host = str(self._get_config("webui_host", "127.0.0.1") or "127.0.0.1")
-            port = self._web_server._bound_port
-            public_hint = (
-                f"\n外网/局域网访问请用：http://<服务器IP>:{port}"
-                if host in {"0.0.0.0", "::"}
-                else "\n当前仅监听本机 127.0.0.1；如需局域网/公网访问，请在插件配置将 webui_host 改为 0.0.0.0 并设置 webui_password。"
+            lines.append(
+                f"可选独立端口后台：🟢 运行中（{self._web_server.bound_url}｜密码保护：{'已开启' if has_pwd else '未设置'}）"
             )
-            yield event.plain_result(
-                f"🖥 PoE2 市集监控 Web 管理后台：🟢 运行中\n"
-                f"访问地址：{self._web_server.bound_url}\n"
-                f"访问密码：{'已启用保护' if has_pwd else '未设置（公开访问）'}"
-                f"{public_hint}"
-            )
-            return
-        if self._web_server.last_start_error:
-            yield event.plain_result(
-                f"🖥 Web 管理后台启动异常：{self._web_server.last_start_error}"
-            )
-            return
-        yield event.plain_result(
-            "🖥 Web 管理后台当前未启用，请在 AstrBot 插件设置中开启 webui_enabled 并重载插件。"
-        )
+        elif self._web_server.last_start_error:
+            lines.append(f"可选独立端口后台：⚠ {self._web_server.last_start_error}")
+        else:
+            lines.append("可选独立端口后台：未开启（直接使用 AstrBot 左侧边栏即可，无需额外端口）")
+        yield event.plain_result("\n".join(lines))
 
     @filter.command("市集会话")
     async def cmd_set_session(self, event: AstrMessageEvent):

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PoE2 主播市集监控 · 管理后台</title>
+<title>PoE2 市集监控</title>
 <style>
   :root {
     --bg: #0b0d13;
@@ -37,23 +37,23 @@
 
   .topbar {
     position: sticky; top: 0; z-index: 50;
-    background: rgba(14, 17, 26, 0.92);
+    background: rgba(14, 17, 26, 0.94);
     backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--border);
-    padding: 12px 24px;
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    padding: 12px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: 12px; }
   .brand-mark {
-    width: 36px; height: 36px; border-radius: 9px;
+    width: 34px; height: 34px; border-radius: 9px;
     background: linear-gradient(135deg, #c89b3c, #7a5818);
     display: flex; align-items: center; justify-content: center;
-    font-weight: 800; color: #0b0d13; font-size: 16px;
+    font-weight: 800; color: #0b0d13; font-size: 15px;
     box-shadow: 0 0 18px rgba(200, 155, 60, 0.25);
   }
-  .brand h1 { font-size: 18px; letter-spacing: 0.3px; }
+  .brand h1 { font-size: 17px; letter-spacing: 0.3px; }
   .brand .sub { font-size: 12px; color: var(--muted); }
-  .top-badges { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .top-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
@@ -65,7 +65,7 @@
   .pill.red { background: rgba(255,107,107,0.12); border-color: rgba(255,107,107,0.4); color: var(--red); }
   .pill.blue { background: rgba(122,162,255,0.12); border-color: rgba(122,162,255,0.4); color: var(--blue); }
 
-  .container { max-width: 1320px; margin: 0 auto; padding: 20px 24px 60px; }
+  .container { max-width: 1320px; margin: 0 auto; padding: 18px 22px 56px; }
 
   .banner-warn {
     background: rgba(255, 107, 107, 0.1);
@@ -73,7 +73,7 @@
     border-left: 4px solid var(--red);
     border-radius: 10px;
     padding: 12px 16px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
     font-size: 13px;
     color: #ffb4b4;
     display: none;
@@ -83,28 +83,28 @@
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-    gap: 14px;
-    margin-bottom: 20px;
+    gap: 12px;
+    margin-bottom: 18px;
   }
   .stat-card {
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 13px 16px;
   }
-  .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-  .stat-val { font-size: 22px; font-weight: 700; color: var(--text); }
+  .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .stat-val { font-size: 21px; font-weight: 700; color: var(--text); }
   .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
   .tabs {
     display: flex; gap: 8px; flex-wrap: wrap;
     border-bottom: 1px solid var(--border);
-    margin-bottom: 20px;
+    margin-bottom: 18px;
     padding-bottom: 10px;
   }
   .tab-btn {
     background: transparent; border: 1px solid transparent;
-    color: var(--muted); padding: 8px 16px; border-radius: 8px;
+    color: var(--muted); padding: 8px 15px; border-radius: 8px;
     cursor: pointer; font-size: 14px; font-weight: 600; transition: all 0.15s;
   }
   .tab-btn:hover { color: var(--text); background: var(--bg-card); }
@@ -116,10 +116,7 @@
   .tab-pane { display: none; }
   .tab-pane.active { display: block; }
 
-  .toolbar {
-    display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
-    margin-bottom: 16px;
-  }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
   .input, select, textarea {
     background: var(--bg-input); border: 1px solid var(--border);
     color: var(--text); border-radius: 8px; padding: 8px 12px;
@@ -142,10 +139,9 @@
   .btn.sm { padding: 5px 10px; font-size: 12px; }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  /* Feed Item Cards */
   .feed-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(390px, 1fr));
     gap: 14px;
   }
   .item-card {
@@ -163,11 +159,11 @@
   .item-card.r-魔法 { border-color: rgba(143,180,255,0.4); border-left-color: var(--magic); }
   .item-card.r-宝石 { border-color: rgba(82,209,198,0.4); border-left-color: var(--gem); }
   .item-icon {
-    width: 76px; height: 76px; flex-shrink: 0;
+    width: 74px; height: 74px; flex-shrink: 0;
     background: #0a0c12; border: 1px solid var(--border); border-radius: 9px;
     display: flex; align-items: center; justify-content: center; overflow: hidden;
   }
-  .item-icon img { max-width: 68px; max-height: 68px; object-fit: contain; }
+  .item-icon img { max-width: 66px; max-height: 66px; object-fit: contain; }
   .item-body { flex: 1; min-width: 0; }
   .item-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .item-name { font-size: 16px; font-weight: 700; word-break: break-word; }
@@ -190,7 +186,6 @@
   .mtag.cat { background: #183440; color: var(--cyan); }
   .item-foot { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  /* Table */
   .table-wrap { overflow-x: auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { padding: 11px 12px; text-align: left; border-bottom: 1px solid #202739; vertical-align: middle; }
@@ -199,7 +194,6 @@
   tr:hover td { background: rgba(255,255,255,0.02); }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
-  /* Panel cards */
   .panel {
     background: var(--bg-card); border: 1px solid var(--border);
     border-radius: 12px; padding: 18px 20px; margin-bottom: 16px;
@@ -209,7 +203,6 @@
   .kv-row:last-child { border-bottom: none; }
   .kv-row span:first-child { color: var(--muted); }
 
-  /* Modal */
   .modal-bg {
     position: fixed; inset: 0; background: rgba(0,0,0,0.72);
     display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
@@ -235,7 +228,7 @@
     opacity: 0; transform: translateY(10px); transition: all 0.2s; pointer-events: none;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
-  .empty { text-align: center; padding: 48px 20px; color: var(--muted); font-size: 14px; }
+  .empty { text-align: center; padding: 44px 20px; color: var(--muted); font-size: 14px; }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; user-select: none; }
 
   @media (max-width: 640px) {
@@ -251,7 +244,7 @@
   <div class="brand">
     <div class="brand-mark">P2</div>
     <div>
-      <h1>PoE2 主播市集监控后台</h1>
+      <h1>PoE2 主播市集监控</h1>
       <div class="sub" id="topSub">正在连接插件状态…</div>
     </div>
   </div>
@@ -409,7 +402,7 @@
   </div>
 </div>
 
-<!-- Login Modal -->
+<!-- Standalone-only Login Modal -->
 <div class="modal-bg" id="loginModal">
   <div class="modal" style="max-width:380px">
     <h3>🔒 登录 PoE2 市集监控后台</h3>
@@ -522,6 +515,9 @@
 <div class="toast" id="toast"></div>
 
 <script>
+const astrBridge = window.AstrBotPluginView || window.AstrBotPluginPage || null;
+const isEmbedded = Boolean(astrBridge && typeof astrBridge.apiGet === 'function');
+
 let stateOverview = null;
 let stateTargets = [];
 let stateSubs = [];
@@ -538,21 +534,49 @@ function showToast(msg) {
   window._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
 }
 
-async function api(path, opts = {}) {
-  const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
-  const res = await fetch(path, Object.assign({}, opts, {headers}));
-  if (res.status === 401 && path !== '/api/login') {
+async function apiGet(endpoint, params = {}) {
+  const cleanEndpoint = endpoint.replace(/^\/+/, '');
+  if (isEmbedded) {
+    return await astrBridge.apiGet(cleanEndpoint, params);
+  }
+  const qs = new URLSearchParams();
+  Object.entries(params || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+  });
+  const url = '/api/' + cleanEndpoint + (qs.toString() ? '?' + qs.toString() : '');
+  const res = await fetch(url);
+  if (res.status === 401) {
     document.getElementById('loginModal').classList.add('show');
     throw new Error('需要登录');
   }
-  const data = await res.json().catch(() => ({ok: false, error: '无效响应'}));
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  const body = await res.json().catch(() => ({status: 'error', message: '无效响应'}));
+  if (!res.ok || body.status === 'error' || body.ok === false) {
+    throw new Error(body.message || body.error || `HTTP ${res.status}`);
   }
-  return data;
+  return body.data !== undefined ? body.data : body;
 }
 
-// Tabs
+async function apiPost(endpoint, payload = {}) {
+  const cleanEndpoint = endpoint.replace(/^\/+/, '');
+  if (isEmbedded) {
+    return await astrBridge.apiPost(cleanEndpoint, payload);
+  }
+  const res = await fetch('/api/' + cleanEndpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload || {}),
+  });
+  if (res.status === 401 && cleanEndpoint !== 'login') {
+    document.getElementById('loginModal').classList.add('show');
+    throw new Error('需要登录');
+  }
+  const body = await res.json().catch(() => ({status: 'error', message: '无效响应'}));
+  if (!res.ok || body.status === 'error' || body.ok === false) {
+    throw new Error(body.message || body.error || `HTTP ${res.status}`);
+  }
+  return body.data !== undefined ? body.data : body;
+}
+
 document.querySelectorAll('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -565,6 +589,15 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
 async function checkAuthAndBoot() {
+  if (isEmbedded) {
+    try {
+      await astrBridge.ready();
+    } catch (e) {
+      console.warn('AstrBotPluginView ready warning:', e);
+    }
+    await refreshAll();
+    return;
+  }
   const st = await fetch('/api/auth/status').then(r => r.json());
   document.getElementById('btnLogout').style.display = st.auth_required ? '' : 'none';
   if (st.auth_required && !st.authenticated) {
@@ -578,7 +611,7 @@ async function doLogin() {
   const pwd = document.getElementById('loginPassword').value;
   document.getElementById('loginError').textContent = '';
   try {
-    await api('/api/login', {method: 'POST', body: JSON.stringify({password: pwd})});
+    await apiPost('login', {password: pwd});
     closeModal('loginModal');
     document.getElementById('loginPassword').value = '';
     showToast('登录成功');
@@ -650,8 +683,7 @@ function renderItemCard(it, showSeller = true) {
 }
 
 async function loadOverview() {
-  const res = await api('/api/overview');
-  const d = res.data;
+  const d = await apiGet('overview');
   stateOverview = d;
 
   document.getElementById('topSub').textContent = `${d.region_label} · ${d.server_base}`;
@@ -691,7 +723,6 @@ async function loadOverview() {
   document.getElementById('systemDetails').innerHTML = sysRows
     .map(([k, v]) => `<div class="kv-row"><span>${k}</span><span>${v}</span></div>`).join('');
 
-  // Populate group selects
   ['feedGroup', 'targetGroupFilter'].forEach(selId => {
     const sel = document.getElementById(selId);
     const prev = sel.value;
@@ -701,8 +732,8 @@ async function loadOverview() {
 }
 
 async function loadTargets() {
-  const res = await api('/api/targets');
-  stateTargets = res.data || [];
+  const list = await apiGet('targets');
+  stateTargets = Array.isArray(list) ? list : [];
   const acctSel = document.getElementById('feedAccount');
   const prev = acctSel.value;
   acctSel.innerHTML = '<option value="">全部主播</option>' + stateTargets.map(t => `<option value="${esc(t.key)}">${esc(t.display_name)}</option>`).join('');
@@ -755,22 +786,23 @@ function renderTargets() {
 }
 
 async function loadFeed() {
-  const params = new URLSearchParams();
+  const params = {};
   const q = document.getElementById('feedSearch').value.trim();
   const g = document.getElementById('feedGroup').value;
   const a = document.getElementById('feedAccount').value;
   const r = document.getElementById('feedRarity').value;
-  if (q) params.set('q', q);
-  if (g) params.set('group', g);
-  if (a) params.set('account', a);
-  if (r) params.set('rarity', r);
-  const res = await api('/api/feed?' + params.toString());
+  if (q) params.q = q;
+  if (g) params.group = g;
+  if (a) params.account = a;
+  if (r) params.rarity = r;
+  const res = await apiGet('feed', params);
+  const items = (res && res.items) ? res.items : [];
   const grid = document.getElementById('feedGrid');
-  if (!res.data || !res.data.length) {
+  if (!items.length) {
     grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无已采集的上架物品记录。添加监控目标并等待首轮采集（或点「立即拉取」）后将在此实时展示。</div>';
     return;
   }
-  grid.innerHTML = res.data.map(it => renderItemCard(it, true)).join('');
+  grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
 }
 
 function openTargetModal(key = '') {
@@ -791,6 +823,7 @@ function openTargetModal(key = '') {
 async function submitTargetModal() {
   const editKey = document.getElementById('tmEditKey').value;
   const payload = {
+    key: editKey,
     account: document.getElementById('tmAccount').value.trim(),
     alias: document.getElementById('tmAlias').value.trim(),
     group: document.getElementById('tmGroup').value.trim() || '默认分组',
@@ -801,10 +834,10 @@ async function submitTargetModal() {
   };
   try {
     if (editKey) {
-      await api('/api/targets/' + encodeURIComponent(editKey), {method: 'PATCH', body: JSON.stringify(payload)});
+      await apiPost('targets/edit', payload);
       showToast('已更新监控目标');
     } else {
-      await api('/api/targets', {method: 'POST', body: JSON.stringify(payload)});
+      await apiPost('targets/upsert', payload);
       showToast('已添加监控目标');
     }
     closeModal('targetModal');
@@ -837,7 +870,7 @@ function fillPopularCrafters() {
 async function submitBulk() {
   const text = document.getElementById('bulkText').value;
   try {
-    const res = await api('/api/targets/bulk', {method: 'POST', body: JSON.stringify({text})});
+    const res = await apiPost('targets/bulk', {text});
     closeModal('bulkModal');
     showToast(`批量导入完成：新增 ${res.added} 人，更新 ${res.updated} 人`);
     await refreshAll();
@@ -846,7 +879,7 @@ async function submitBulk() {
 
 async function toggleTargetEnabled(key, enabled) {
   try {
-    await api('/api/targets/' + encodeURIComponent(key), {method: 'PATCH', body: JSON.stringify({enabled})});
+    await apiPost('targets/edit', {key, enabled});
     showToast(enabled ? '已启用监控' : '已暂停监控');
     await refreshAll();
   } catch (e) { showToast(e.message); }
@@ -855,7 +888,7 @@ async function toggleTargetEnabled(key, enabled) {
 async function deleteTarget(key, name) {
   if (!confirm(`确定移除监控目标「${name}」吗？`)) return;
   try {
-    await api('/api/targets/' + encodeURIComponent(key), {method: 'DELETE'});
+    await apiPost('targets/delete', {key});
     showToast('已删除目标');
     await refreshAll();
   } catch (e) { showToast(e.message); }
@@ -866,8 +899,8 @@ async function checkTargetNow(key, btn) {
   const old = btn.textContent;
   btn.textContent = '拉取中…';
   try {
-    const res = await api('/api/targets/' + encodeURIComponent(key) + '/check', {method: 'POST'});
-    showToast(`拉取成功，最新缓存 ${res.listings.length} 件`);
+    const res = await apiPost('targets/check', {key});
+    showToast(`拉取成功，最新缓存 ${(res.listings || []).length} 件`);
     await refreshAll();
   } catch (e) {
     showToast('拉取失败：' + e.message);
@@ -885,7 +918,7 @@ async function doLookup() {
   btn.textContent = '查询中…';
   try {
     const limit = Number(document.getElementById('lookupLimit').value || 8);
-    const res = await api('/api/lookup', {method: 'POST', body: JSON.stringify({query: q, limit})});
+    const res = await apiPost('lookup', {query: q, limit});
     const addBtn = res.is_watched
       ? '<span class="pill green">已在监控名单</span>'
       : `<button class="btn primary sm" onclick="quickWatch('${esc(res.account)}')">+ 一键加入监控</button>`;
@@ -896,7 +929,7 @@ async function doLookup() {
         <div>${addBtn}</div>
       </div>`;
     const grid = document.getElementById('lookupGrid');
-    grid.innerHTML = res.listings.length
+    grid.innerHTML = (res.listings && res.listings.length)
       ? res.listings.map(it => renderItemCard(it, false)).join('')
       : '<div class="empty" style="grid-column:1/-1">该账号当前赛季市集暂无在售物品。</div>';
   } catch (e) {
@@ -909,15 +942,15 @@ async function doLookup() {
 
 async function quickWatch(account) {
   try {
-    await api('/api/targets', {method: 'POST', body: JSON.stringify({account, group: '商查添加', enabled: true})});
+    await apiPost('targets/upsert', {account, group: '商查添加', enabled: true});
     showToast(`已将 ${account} 加入监控`);
     await refreshAll();
   } catch (e) { showToast(e.message); }
 }
 
 async function loadSubscriptions() {
-  const res = await api('/api/subscriptions');
-  stateSubs = res.data || [];
+  const list = await apiGet('subscriptions');
+  stateSubs = Array.isArray(list) ? list : [];
   const tbody = document.getElementById('subsBody');
   if (!stateSubs.length) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty">暂无已订阅的 QQ 群或私聊，请先在 QQ 中发送 /市集订阅。</td></tr>';
@@ -969,13 +1002,14 @@ function openSubModal(umo) {
 async function submitSubModal() {
   const umo = document.getElementById('smUmo').value;
   const payload = {
+    umo,
     subscribe_all: document.getElementById('smAll').checked,
     groups: document.getElementById('smGroups').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
     accounts: document.getElementById('smAccounts').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
     threshold: document.getElementById('smThreshold').value.trim() || '0',
   };
   try {
-    await api('/api/subscriptions/' + encodeURIComponent(umo), {method: 'PATCH', body: JSON.stringify(payload)});
+    await apiPost('subscriptions/edit', payload);
     closeModal('subModal');
     showToast('已保存订阅配置');
     await loadSubscriptions();
@@ -985,7 +1019,7 @@ async function submitSubModal() {
 async function testSub(umo, btn) {
   btn.disabled = true;
   try {
-    await api('/api/subscriptions/' + encodeURIComponent(umo) + '/test', {method: 'POST'});
+    await apiPost('subscriptions/test', {umo});
     showToast('测试消息已发送到 QQ');
   } catch (e) { showToast('测试推送失败：' + e.message); }
   finally { btn.disabled = false; }
@@ -994,7 +1028,7 @@ async function testSub(umo, btn) {
 async function deleteSub(umo) {
   if (!confirm(`确定退订会话 ${umo} 吗？`)) return;
   try {
-    await api('/api/subscriptions/' + encodeURIComponent(umo), {method: 'DELETE'});
+    await apiPost('subscriptions/delete', {umo});
     showToast('已删除订阅');
     await refreshAll();
   } catch (e) { showToast(e.message); }
@@ -1004,7 +1038,7 @@ async function saveSession() {
   const sid = document.getElementById('sessionInput').value.trim();
   if (!sid) return showToast('请先输入 POESESSID');
   try {
-    const res = await api('/api/session', {method: 'POST', body: JSON.stringify({action: 'set', session_id: sid})});
+    const res = await apiPost('session', {action: 'set', session_id: sid});
     document.getElementById('sessionInput').value = '';
     showToast(res.message || '已更新 POESESSID');
     await loadOverview();
@@ -1014,7 +1048,7 @@ async function saveSession() {
 async function clearSession() {
   if (!confirm('确定清除运行时 POESESSID 吗？')) return;
   try {
-    const res = await api('/api/session', {method: 'POST', body: JSON.stringify({action: 'clear'})});
+    const res = await apiPost('session', {action: 'clear'});
     showToast(res.message || '已清除');
     await loadOverview();
   } catch (e) { showToast(e.message); }
@@ -1022,7 +1056,7 @@ async function clearSession() {
 
 async function refreshLeagueNow() {
   try {
-    const res = await api('/api/refresh-league', {method: 'POST'});
+    const res = await apiPost('refresh-league', {});
     showToast(`已刷新赛季：${res.league}`);
     await loadOverview();
   } catch (e) { showToast('刷新失败：' + e.message); }

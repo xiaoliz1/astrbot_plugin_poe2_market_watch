@@ -105,10 +105,9 @@
   },
   "webui_enabled": {
     "type": "bool",
-    "description": "启用内置 Web 管理后台",
-    "default": true,
-    "obvious_hint": true,
-    "hint": "开启后浏览器可直接打开后台查看实时上架流、管理主播名单/QQ群订阅、在线商查及更新 POESESSID。"
+    "description": "启用可选独立端口 Web 后台（默认关闭，直接使用 AstrBot 左侧「扩展功能 → PoE2 市集监控」即可）",
+    "default": false,
+    "hint": "插件已原生接入 AstrBot WebUI 左侧边栏（无需额外开端口）。如需单独端口访问再开启此项。"
   },
   "webui_host": {
     "type": "string",
