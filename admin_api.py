@@ -21,6 +21,7 @@ from .poe2_client import (
     region_label,
     server_http_base,
 )
+from .streamer_profiles import lookup_streamer_profile, normalize_twitch_url
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.admin_api")
 
@@ -90,12 +91,21 @@ class MarketAdminService:
         owner_label = (
             "⭐ 我的 / 管理员" if target.owner_is_admin else f"👤 {owner_name}"
         )
+        default_twitch, default_specialty = lookup_streamer_profile(
+            target.account, target.alias
+        )
+        effective_twitch = target.twitch_url or default_twitch
+        effective_specialty = target.specialty or default_specialty
         return {
             "key": target.key,
             "account": target.account,
             "alias": target.alias,
             "display_name": target.display_name,
             "group": target.group,
+            "twitch_url": effective_twitch,
+            "specialty": effective_specialty,
+            "custom_twitch_url": target.twitch_url,
+            "custom_specialty": target.specialty,
             "live": target.live,
             "active_live": target.key in active_live,
             "enabled": target.enabled,
@@ -285,6 +295,8 @@ class MarketAdminService:
         owner_id = str(body.get("owner_id", "") or "").strip()[:80] or (
             "admin" if owner_is_admin else f"other:{owner_name}"
         )
+        twitch_url = normalize_twitch_url(body.get("twitch_url", ""))
+        specialty = str(body.get("specialty", "") or "").strip()[:120]
 
         key = normalize_account_key(account)
         async with self.plugin._state_lock:
@@ -299,6 +311,10 @@ class MarketAdminService:
                 existed.min_price_amount = min_amt
                 existed.min_price_currency = min_cur
                 existed.from_preset = False
+                if "twitch_url" in body:
+                    existed.twitch_url = twitch_url
+                if "specialty" in body:
+                    existed.specialty = specialty
                 if "owner_is_admin" in body:
                     existed.owner_is_admin = owner_is_admin
                 if "owner_name" in body:
@@ -318,6 +334,8 @@ class MarketAdminService:
                     owner_id=owner_id,
                     owner_name=owner_name,
                     owner_is_admin=owner_is_admin,
+                    twitch_url=twitch_url,
+                    specialty=specialty,
                 )
                 self.plugin._targets[key] = target
                 saved_target = copy.deepcopy(target)
@@ -365,6 +383,10 @@ class MarketAdminService:
                     if item.min_price_amount > 0:
                         existed.min_price_amount = item.min_price_amount
                         existed.min_price_currency = item.min_price_currency
+                    if item.twitch_url:
+                        existed.twitch_url = item.twitch_url
+                    if item.specialty:
+                        existed.specialty = item.specialty
                     existed.enabled = True
                     existed.from_preset = False
                     updated += 1
@@ -416,6 +438,10 @@ class MarketAdminService:
                     target.owner_name = oname
                     if not target.owner_is_admin:
                         target.owner_id = f"other:{oname}"
+            if "twitch_url" in body:
+                target.twitch_url = normalize_twitch_url(body["twitch_url"])
+            if "specialty" in body:
+                target.specialty = str(body["specialty"] or "").strip()[:120]
             target.from_preset = False
             snapshot = copy.deepcopy(target)
             subs = list(self.plugin._subscriptions.values())
@@ -564,12 +590,18 @@ class MarketAdminService:
                     div_val = self._listing_divine_value(listing, rates)
                     if min_div_val > 0 and (div_val is None or div_val < min_div_val):
                         continue
+                    default_twitch, default_specialty = lookup_streamer_profile(
+                        target.account, target.alias
+                    )
+                    eff_twitch = target.twitch_url or default_twitch
+                    eff_specialty = target.specialty or default_specialty
                     if search_q:
                         haystack = " ".join(
                             [
                                 str(listing.get("item_name", "")),
                                 str(listing.get("account", "")),
                                 str(target.alias),
+                                eff_specialty,
                                 " ".join(listing.get("mods") or []),
                             ]
                         ).casefold()
@@ -579,6 +611,8 @@ class MarketAdminService:
                     enriched["target_key"] = target.key
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
+                    enriched["twitch_url"] = eff_twitch
+                    enriched["specialty"] = eff_specialty
                     if enriched.get("divine_value") is None and div_val is not None:
                         enriched["divine_value"] = round(div_val, 4)
                     enriched["_sort_divine"] = div_val

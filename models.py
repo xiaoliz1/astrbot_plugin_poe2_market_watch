@@ -18,6 +18,8 @@ from .localization import (
     rarity_badge,
 )
 
+from .streamer_profiles import normalize_twitch_url
+
 SEEN_IDS_LIMIT = 2000
 RECENT_LISTINGS_LIMIT = 20
 KNOWN_PRICES_LIMIT = 400
@@ -49,6 +51,8 @@ class WatchTarget:
     owner_id: str = ""
     owner_name: str = ""
     owner_is_admin: bool = True
+    twitch_url: str = ""
+    specialty: str = ""
 
     # Persisted runtime state
     league_name: str = ""
@@ -94,6 +98,8 @@ class WatchTarget:
             "owner_id": self.owner_id,
             "owner_name": self.owner_name,
             "owner_is_admin": bool(self.owner_is_admin),
+            "twitch_url": self.twitch_url,
+            "specialty": self.specialty,
             "league_name": self.league_name,
             "baseline_ready": bool(self.baseline_ready),
             "seen_ids": self.seen_ids[:SEEN_IDS_LIMIT],
@@ -151,6 +157,8 @@ class WatchTarget:
             owner_id=str(payload.get("owner_id", "") or "").strip()[:80],
             owner_name=str(payload.get("owner_name", "") or "").strip()[:40],
             owner_is_admin=bool(payload.get("owner_is_admin", True)),
+            twitch_url=normalize_twitch_url(payload.get("twitch_url", "")),
+            specialty=str(payload.get("specialty", "") or "").strip()[:120],
             league_name=str(payload.get("league_name", "") or "").strip(),
             baseline_ready=bool(payload.get("baseline_ready", False)),
             seen_ids=seen,
@@ -415,6 +423,8 @@ def parse_target_line(line: str, *, from_preset: bool = False) -> WatchTarget | 
     live = False
     min_amount = 0.0
     min_currency = "divine"
+    twitch_url = ""
+    specialty = ""
 
     positional: list[str] = []
     for token in tokens[1:]:
@@ -439,7 +449,16 @@ def parse_target_line(line: str, *, from_preset: bool = False) -> WatchTarget | 
                     min_amount, min_currency = parsed
             elif k in {"live", "ws", "实时"}:
                 live = v.casefold() in {"1", "true", "on", "yes", "是", "开"}
+            elif k in {"twitch", "url", "直播间"}:
+                twitch_url = normalize_twitch_url(v)
+            elif k in {"note", "specialty", "desc", "特点", "方向", "备注"}:
+                specialty = v[:120]
             continue
+        if low.startswith(("https://", "http://", "twitch.tv/", "www.twitch.tv/")):
+            normalized = normalize_twitch_url(token)
+            if normalized:
+                twitch_url = normalized
+                continue
         parsed_price = parse_price_threshold(token)
         if parsed_price is not None and (
             any(ch.isdigit() for ch in token)
@@ -452,6 +471,8 @@ def parse_target_line(line: str, *, from_preset: bool = False) -> WatchTarget | 
         alias = positional[0][:40]
     if len(positional) >= 2 and group == DEFAULT_GROUP:
         group = positional[1][:32]
+    if len(positional) >= 3 and not specialty:
+        specialty = positional[2][:120]
 
     return WatchTarget(
         account=account,
@@ -461,6 +482,8 @@ def parse_target_line(line: str, *, from_preset: bool = False) -> WatchTarget | 
         min_price_amount=min_amount,
         min_price_currency=min_currency,
         from_preset=from_preset,
+        twitch_url=twitch_url,
+        specialty=specialty,
     )
 
 
