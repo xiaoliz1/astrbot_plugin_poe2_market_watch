@@ -156,6 +156,15 @@
     font-size: 11px; padding: 1px 6px; border-radius: 4px;
     background: #1b2234; border: 1px solid #2b354d; color: var(--muted);
   }
+  .batch-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 14px; padding: 10px 14px;
+    background: rgba(200, 155, 60, 0.14);
+    border: 1px solid rgba(200, 155, 60, 0.55);
+    border-radius: 10px;
+  }
+  .batch-bar.show { display: flex; }
+  .chk { width: 15px; height: 15px; accent-color: var(--gold); cursor: pointer; vertical-align: middle; }
   .input, select, textarea {
     background: var(--bg-input); border: 1px solid var(--border);
     color: var(--text); border-radius: 8px; padding: 8px 12px;
@@ -403,6 +412,16 @@
       </div>
       <div class="sort-meta" id="targetsCountMeta">共 0 人</div>
     </div>
+    <div class="batch-bar" id="batchBar">
+      <div style="font-size:13px;font-weight:700;color:var(--gold-bright)" id="batchSelectedText">已选 0 人</div>
+      <div class="actions">
+        <button class="btn sm" onclick="runBatchAction('enable')">✅ 批量启用</button>
+        <button class="btn sm" onclick="runBatchAction('pause')">⏸ 批量暂停</button>
+        <button class="btn sm primary" onclick="openBatchEditModal()">🏷 批量改分组 / 归属 / 门槛</button>
+        <button class="btn sm danger" onclick="runBatchDelete()">🗑 批量删除</button>
+        <button class="btn sm" onclick="clearTargetSelection()">取消选择</button>
+      </div>
+    </div>
     <div id="targetsContainer"></div>
   </div>
 
@@ -465,6 +484,28 @@
         <input class="input" type="password" id="sessionInput" placeholder="粘贴新的 POESESSID…" style="flex:1;min-width:260px">
         <button class="btn primary" onclick="saveSession()">保存并生效</button>
         <button class="btn danger" onclick="clearSession()">清除运行时会话</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>👥 POESESSID 会话池明细（脱敏展示，不暴露原始 Cookie）</h3>
+      <div class="toolbar" style="margin-bottom:10px">
+        <button class="btn sm" onclick="loadSessions()">刷新会话池</button>
+        <span style="font-size:12px;color:var(--muted)">后台持续轮换使用以下有效会话进行轮询；群友通过私聊 <code>/市集会话 &lt;POESESSID&gt;</code> 自动加入。</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>身份 / 昵称</th>
+              <th>来源</th>
+              <th>状态</th>
+              <th>哈希指纹</th>
+              <th>更新时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="sessionsBody"></tbody>
+        </table>
       </div>
     </div>
     <div class="panel">
@@ -600,6 +641,40 @@
   </div>
 </div>
 
+<!-- Batch Edit Targets Modal -->
+<div class="modal-bg" id="batchEditModal">
+  <div class="modal" style="max-width:460px">
+    <h3>🏷 批量修改已选监控目标</h3>
+    <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px" id="batchEditHint">留空的字段将保持原值不变。</p>
+    <div class="field">
+      <label>批量修改分组（留空不修改）</label>
+      <input class="input" id="beGroup" placeholder="例如：做装大佬 / 热门主播">
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>批量修改归属分类</label>
+        <select id="beOwnerAdmin">
+          <option value="">不修改</option>
+          <option value="true">⭐ 我的 / 管理员</option>
+          <option value="false">👤 其他群友订阅</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>归属人备注（选「其他人」时填）</label>
+        <input class="input" id="beOwnerName" placeholder="如 阿明">
+      </div>
+    </div>
+    <div class="field">
+      <label>批量修改单人最低门槛（如 2d、50e、0；留空不修改）</label>
+      <input class="input" id="beThreshold" placeholder="例如：2d">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('batchEditModal')">取消</button>
+      <button class="btn primary" onclick="submitBatchEdit()">应用批量修改</button>
+    </div>
+  </div>
+</div>
+
 <!-- In-page Confirm Modal (works inside sandboxed AstrBot iframes where window.confirm is blocked) -->
 <div class="modal-bg" id="confirmModal">
   <div class="modal" style="max-width:420px">
@@ -623,8 +698,10 @@ function getAstrBridge() {
 let stateOverview = null;
 let stateTargets = [];
 let stateSubs = [];
+let stateSessions = [];
 let stateLookupListings = [];
 let stateTargetCategory = 'all';
+let selectedTargetKeys = new Set();
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -806,6 +883,7 @@ function renderItemCard(it, showSeller = true) {
           <span class="pill" style="padding:1px 7px;font-size:11px">${esc(rarity)}</span>
           ${it.ilvl ? `<span>物等 ${esc(it.ilvl)}</span>` : ''}
           ${it.corrupted ? `<span class="pill red" style="padding:1px 7px;font-size:11px">已腐化</span>` : ''}
+          ${it.price_dropped ? `<span class="pill green" style="padding:1px 7px;font-size:11px">📉 降价 -${esc(it.price_drop_pct || '')}%${it.old_price_text ? ` · 原 ${esc(it.old_price_text)}` : ''}</span>` : ''}
           <span>${esc(it.method || '')} · ${esc(fmtTime(it.indexed))}</span>
         </div>
         ${modsHtml ? `<div class="mod-list">${modsHtml}</div>` : ''}
@@ -865,6 +943,7 @@ async function loadOverview() {
     ['订阅强制绑定 POESESSID', d.require_user_session ? '<span class="pill green">已开启（订阅前发送 F12 教程）</span>' : '<span class="pill">未强制</span>'],
     ['POESESSID 会话池', validPool > 0 ? `<span class="pill green">有效 ${validPool} 个（用户私聊绑定 ${userSids} 个）</span>` : '<span class="pill red">暂无有效会话</span>'],
     ['轮询目标周期', `${d.poll_interval_seconds} 秒（使用 POESESSID 持续错峰轮询）`],
+    ['大幅降价捡漏提醒', d.price_drop_alert_enabled ? `<span class="pill green">已开启（降幅 ≥ ${d.price_drop_min_percent || 15}% 推送）</span>` : '<span class="pill">未开启</span>'],
     ['搜索限流状态', esc(d.rate_limit_search)],
     ['详情限流状态', esc(d.rate_limit_fetch)],
     ['实时连接模式', d.live_enabled ? (d.live_error ? `<span style="color:var(--red)">${esc(d.live_error)}</span>` : `在线 ${d.active_live_count} 人`) : '已关闭（默认使用 POESESSID 持续轮询）'],
@@ -900,6 +979,100 @@ function setTargetCategory(cat) {
   renderTargets();
 }
 
+function updateBatchBar() {
+  const validKeys = new Set(stateTargets.map(t => t.key));
+  for (const k of Array.from(selectedTargetKeys)) {
+    if (!validKeys.has(k)) selectedTargetKeys.delete(k);
+  }
+  const bar = document.getElementById('batchBar');
+  const txt = document.getElementById('batchSelectedText');
+  if (bar && txt) {
+    txt.textContent = `已选 ${selectedTargetKeys.size} 个监控目标`;
+    bar.classList.toggle('show', selectedTargetKeys.size > 0);
+  }
+}
+
+function toggleTargetSelect(key, checked) {
+  if (checked) selectedTargetKeys.add(key);
+  else selectedTargetKeys.delete(key);
+  updateBatchBar();
+}
+
+function toggleSectionSelect(sectionKeysJson, checked) {
+  let keys = [];
+  try { keys = JSON.parse(sectionKeysJson || '[]'); } catch (_) { keys = []; }
+  keys.forEach(k => {
+    if (checked) selectedTargetKeys.add(k);
+    else selectedTargetKeys.delete(k);
+  });
+  renderTargets();
+}
+
+function clearTargetSelection() {
+  selectedTargetKeys.clear();
+  renderTargets();
+}
+
+function openBatchEditModal() {
+  if (!selectedTargetKeys.size) return showToast('请先勾选要操作的目标');
+  document.getElementById('batchEditHint').textContent = `将对已勾选的 ${selectedTargetKeys.size} 个目标统一生效，留空的字段保持原值不变。`;
+  document.getElementById('beGroup').value = '';
+  document.getElementById('beOwnerAdmin').value = '';
+  document.getElementById('beOwnerName').value = '';
+  document.getElementById('beThreshold').value = '';
+  document.getElementById('batchEditModal').classList.add('show');
+}
+
+async function submitBatchEdit() {
+  const keys = Array.from(selectedTargetKeys);
+  if (!keys.length) return;
+  const payload = {action: 'edit', keys};
+  const grp = document.getElementById('beGroup').value.trim();
+  const ownerVal = document.getElementById('beOwnerAdmin').value;
+  const ownerName = document.getElementById('beOwnerName').value.trim();
+  const thresh = document.getElementById('beThreshold').value.trim();
+  if (grp) payload.group = grp;
+  if (ownerVal !== '') {
+    payload.owner_is_admin = ownerVal === 'true';
+    payload.owner_name = ownerName;
+  }
+  if (thresh) payload.threshold = thresh;
+  if (!grp && ownerVal === '' && !thresh) {
+    return showToast('请至少填写一项要批量修改的内容');
+  }
+  try {
+    const res = await apiPost('targets/batch', payload);
+    closeModal('batchEditModal');
+    selectedTargetKeys.clear();
+    showToast(`批量修改完成，共更新 ${res.affected} 个目标`);
+    await refreshAll();
+  } catch (e) { showToast('批量修改失败：' + e.message); }
+}
+
+async function runBatchAction(action) {
+  const keys = Array.from(selectedTargetKeys);
+  if (!keys.length) return showToast('请先勾选要操作的目标');
+  try {
+    const res = await apiPost('targets/batch', {action, keys});
+    selectedTargetKeys.clear();
+    showToast(`${action === 'enable' ? '批量启用' : '批量暂停'}完成，共影响 ${res.affected} 个目标`);
+    await refreshAll();
+  } catch (e) { showToast('批量操作失败：' + e.message); }
+}
+
+async function runBatchDelete() {
+  const keys = Array.from(selectedTargetKeys);
+  if (!keys.length) return showToast('请先勾选要删除的目标');
+  const ok = await showConfirm('批量移除监控目标', `确定移除已勾选的 ${keys.length} 个监控目标吗？移除后将不再采集它们的上架记录。`, '确认批量删除');
+  if (!ok) return;
+  try {
+    const res = await apiPost('targets/batch', {action: 'delete', keys});
+    selectedTargetKeys.clear();
+    showToast(`已批量删除 ${res.affected} 个目标`);
+    await refreshAll();
+  } catch (e) { showToast('批量删除失败：' + e.message); }
+}
+
 function renderTargetRowHtml(t) {
   const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
   const statusPill = !t.enabled
@@ -914,8 +1087,10 @@ function renderTargetRowHtml(t) {
   const subsHtml = subs.length
     ? `<div class="sub-tags">${subs.slice(0, 3).map(s => `<span class="sub-tag" title="${esc(s.umo)}">${s.owner_is_admin ? '⭐' : '💬'} ${esc(s.label)}</span>`).join('')}${subs.length > 3 ? `<span class="sub-tag">+${subs.length - 3}</span>` : ''}</div>`
     : '<div class="sub-tags"><span class="sub-tag">暂未被订阅</span></div>';
+  const checkedAttr = selectedTargetKeys.has(t.key) ? 'checked' : '';
   return `
     <tr>
+      <td style="width:34px;text-align:center"><input type="checkbox" class="chk" data-key="${esc(t.key)}" ${checkedAttr} onchange="toggleTargetSelect(this.dataset.key, this.checked)"></td>
       <td>
         <div style="font-weight:700">${esc(t.alias || t.account)}</div>
         <div style="font-size:12px;color:var(--muted)">${esc(t.account)} ${t.trade_url ? `<a href="${esc(t.trade_url)}" target="_blank">市集↗</a>` : ''}</div>
@@ -1040,7 +1215,11 @@ function renderTargets() {
       });
   }
 
-  container.innerHTML = sections.map(sec => `
+  container.innerHTML = sections.map(sec => {
+    const secKeys = sec.items.map(x => x.key);
+    const allChecked = secKeys.length > 0 && secKeys.every(k => selectedTargetKeys.has(k));
+    const secKeysAttr = esc(JSON.stringify(secKeys));
+    return `
     <div class="section-card ${sec.tone}">
       <div class="section-head">
         <div class="section-title">
@@ -1052,6 +1231,7 @@ function renderTargets() {
         <table>
           <thead>
             <tr>
+              <th style="width:34px;text-align:center"><input type="checkbox" class="chk" title="全选本分类" data-keys="${secKeysAttr}" ${allChecked ? 'checked' : ''} onchange="toggleSectionSelect(this.dataset.keys, this.checked)"></th>
               <th>主播 / 账号</th>
               <th>归属 / 订阅者</th>
               <th>分组</th>
@@ -1065,8 +1245,9 @@ function renderTargets() {
           <tbody>${sec.items.map(renderTargetRowHtml).join('')}</tbody>
         </table>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
+  updateBatchBar();
 }
 
 let _feedDebounceTimer = null;
@@ -1417,6 +1598,65 @@ async function deleteSub(umo) {
   } catch (e) { showToast('退订失败：' + e.message); }
 }
 
+async function loadSessions() {
+  const list = await apiGet('sessions');
+  stateSessions = Array.isArray(list) ? list : [];
+  const tbody = document.getElementById('sessionsBody');
+  if (!tbody) return;
+  if (!stateSessions.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">会话池当前为空。请群友私聊机器人发送 /市集会话 &lt;POESESSID&gt; 或在上方填入运行时会话。</td></tr>';
+    return;
+  }
+  const srcMap = {user: '私聊绑定', runtime: '后台运行时', config: '插件配置'};
+  tbody.innerHTML = stateSessions.map(s => {
+    const statusPill = s.status === 'valid'
+      ? '<span class="pill green">🟢 正常轮询</span>'
+      : '<span class="pill red">🔴 已失效</span>';
+    const srcPill = s.source === 'user'
+      ? '<span class="pill blue">私聊绑定</span>'
+      : `<span class="pill gold">${esc(srcMap[s.source] || s.source)}</span>`;
+    const remindBtn = s.can_remind
+      ? `<button class="btn sm" data-uk="${esc(s.user_key)}" onclick="remindSession(this.dataset.uk, this)">📩 私聊催更新</button>`
+      : '';
+    const delBtn = s.can_delete
+      ? `<button class="btn sm danger" data-uk="${esc(s.user_key)}" onclick="deleteSession(this.dataset.uk)">移除</button>`
+      : '<span style="font-size:11.5px;color:var(--muted)">请在插件设置修改</span>';
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:700">${esc(s.owner_name || '群友')}</div>
+          ${s.source === 'user' ? `<div style="font-family:monospace;font-size:11.5px;color:var(--muted)">${esc(s.user_key)}</div>` : ''}
+        </td>
+        <td>${srcPill}</td>
+        <td>${statusPill}</td>
+        <td style="font-family:monospace;font-size:12px;color:var(--muted)">#${esc(s.fp_short || '-')}</td>
+        <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(s.updated_at))}</td>
+        <td><div class="actions">${remindBtn}${delBtn}</div></td>
+      </tr>`;
+  }).join('');
+}
+
+async function remindSession(userKey, btn) {
+  btn.disabled = true;
+  try {
+    const res = await apiPost('sessions/remind', {user_key: userKey});
+    showToast(`已向 ${res.owner_name || '该用户'} 私聊发送更新教程`);
+  } catch (e) { showToast('发送提醒失败：' + e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function deleteSession(userKey) {
+  const row = stateSessions.find(x => x.user_key === userKey);
+  const name = row ? row.owner_name : userKey;
+  const ok = await showConfirm('移除 POESESSID 会话', `确定从轮询池移除「${name}」的 POESESSID 吗？`, '确认移除');
+  if (!ok) return;
+  try {
+    await apiPost('sessions/delete', {user_key: userKey});
+    showToast(`已移除会话：${name}`);
+    await Promise.all([loadOverview(), loadSessions()]);
+  } catch (e) { showToast('移除失败：' + e.message); }
+}
+
 async function saveSession() {
   const sid = document.getElementById('sessionInput').value.trim();
   if (!sid) return showToast('请先输入 POESESSID');
@@ -1424,7 +1664,7 @@ async function saveSession() {
     const res = await apiPost('session', {action: 'set', session_id: sid});
     document.getElementById('sessionInput').value = '';
     showToast(res.message || '已更新 POESESSID');
-    await loadOverview();
+    await Promise.all([loadOverview(), loadSessions()]);
   } catch (e) { showToast(e.message); }
 }
 
@@ -1434,7 +1674,7 @@ async function clearSession() {
   try {
     const res = await apiPost('session', {action: 'clear'});
     showToast(res.message || '已清除');
-    await loadOverview();
+    await Promise.all([loadOverview(), loadSessions()]);
   } catch (e) { showToast('清除失败：' + e.message); }
 }
 
@@ -1448,7 +1688,7 @@ async function refreshLeagueNow() {
 
 async function refreshAll() {
   try {
-    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSubscriptions()]);
+    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSubscriptions(), loadSessions()]);
   } catch (e) {
     if (e.message !== '需要登录') showToast('刷新异常：' + e.message);
   }

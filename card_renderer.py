@@ -646,6 +646,28 @@ def render_market_card_png(
                 radius=5,
             )
             mx += cw + 10
+        if item.get("price_dropped"):
+            pct = item.get("price_drop_pct")
+            old_txt = str(item.get("old_price_text") or "").strip()
+            drop_lbl = (
+                f"降价 -{pct:g}% (原 {old_txt})"
+                if isinstance(pct, (int, float)) and old_txt
+                else "降价捡漏"
+            )
+            dw, _ = _draw_pill(
+                draw,
+                mx,
+                meta_y,
+                drop_lbl,
+                font_mod_tag,
+                bg=(20, 62, 46),
+                fg=(94, 240, 178),
+                border=(52, 168, 120),
+                pad_x=8,
+                pad_y=2,
+                radius=5,
+            )
+            mx += dw + 10
 
         method = str(item.get("method") or "市集上架")
         when = format_listing_time(item.get("indexed"))

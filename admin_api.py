@@ -195,6 +195,8 @@ class MarketAdminService:
             "live_error": engine.last_live_error,
             "league_error": self.plugin._client.last_league_error,
             "poll_interval_seconds": poll_interval,
+            "price_drop_alert_enabled": engine._bool_cfg("price_drop_alert_enabled", True),
+            "price_drop_min_percent": engine._int_cfg("price_drop_min_percent", 15, 1, 90),
             "rate_limit_search": self.plugin._rate_limiter.status_summary("search"),
             "rate_limit_fetch": self.plugin._rate_limiter.status_summary("fetch"),
             "total_targets": len(targets),
@@ -784,6 +786,183 @@ class MarketAdminService:
             raise AdminApiError("AstrBot 发送测试消息失败", status_code=502)
         return {"sent": True}
 
+    async def list_sessions(self) -> list[dict[str, Any]]:
+        """Return sanitized POESESSID session pool entries (zero raw secret exposure)."""
+        await self.plugin._ensure_state_loaded()
+        engine = self.plugin._engine
+        rows: list[dict[str, Any]] = []
+
+        runtime_sid = engine.sanitize_session_id(engine.runtime_session_id)
+        if runtime_sid:
+            fp = engine._fingerprint(runtime_sid)
+            is_inv = fp in engine._invalid_admin_fps or (
+                engine.session_invalid and engine._invalid_session_fp == fp
+            )
+            rows.append(
+                {
+                    "user_key": "__runtime__",
+                    "owner_name": "管理员（后台/运行时）",
+                    "source": "runtime",
+                    "status": "invalid" if is_inv else "valid",
+                    "fp_short": fp[:8],
+                    "updated_at": "",
+                    "can_remind": False,
+                    "can_delete": True,
+                }
+            )
+
+        cfg_sid = engine.sanitize_session_id(engine._str_cfg("poe2_session_id", ""))
+        if cfg_sid and cfg_sid != runtime_sid:
+            fp = engine._fingerprint(cfg_sid)
+            is_inv = fp in engine._invalid_admin_fps or (
+                engine.session_invalid and engine._invalid_session_fp == fp
+            )
+            rows.append(
+                {
+                    "user_key": "__config__",
+                    "owner_name": "管理员（插件配置文件）",
+                    "source": "config",
+                    "status": "invalid" if is_inv else "valid",
+                    "fp_short": fp[:8],
+                    "updated_at": "",
+                    "can_remind": False,
+                    "can_delete": False,
+                }
+            )
+
+        async with self.plugin._state_lock:
+            items = list(self.plugin._user_sessions.items())
+        for user_key, entry in sorted(
+            items,
+            key=lambda kv: (
+                bool(kv[1].get("invalid")) if isinstance(kv[1], dict) else False,
+                str(kv[1].get("owner_name", "")) if isinstance(kv[1], dict) else "",
+            ),
+        ):
+            if not isinstance(entry, dict):
+                continue
+            sid = engine.sanitize_session_id(str(entry.get("session_id", "") or ""))
+            if not sid:
+                continue
+            fp = engine._fingerprint(sid)
+            is_inv = bool(entry.get("invalid")) and entry.get("invalid_fp") == fp
+            private_umo = str(entry.get("private_umo", "") or "").strip()
+            rows.append(
+                {
+                    "user_key": user_key,
+                    "owner_name": str(entry.get("owner_name", "") or "群友"),
+                    "source": "user",
+                    "status": "invalid" if is_inv else "valid",
+                    "fp_short": fp[:8],
+                    "updated_at": str(entry.get("updated_at", "") or ""),
+                    "can_remind": bool(private_umo),
+                    "can_delete": True,
+                }
+            )
+        return rows
+
+    async def delete_user_session(self, user_key: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        key = str(user_key or "").strip()
+        if not key:
+            raise AdminApiError("缺少会话标识", status_code=400)
+        if key == "__runtime__":
+            return await self.set_session({"action": "clear"})
+        if key == "__config__":
+            raise AdminApiError("插件配置文件中的 POESESSID 请在 AstrBot 插件设置中清空", status_code=400)
+
+        async with self.plugin._state_lock:
+            removed = self.plugin._user_sessions.pop(key, None)
+            if removed is None:
+                raise AdminApiError("未找到该用户的会话记录", status_code=404)
+            ok = await self.plugin._save_state_locked()
+        if not ok:
+            raise AdminApiError("保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return {"deleted": key}
+
+    async def remind_user_session(self, user_key: str) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        key = str(user_key or "").strip()
+        if not key:
+            raise AdminApiError("缺少用户标识", status_code=400)
+        async with self.plugin._state_lock:
+            entry = self.plugin._user_sessions.get(key)
+            if not isinstance(entry, dict):
+                raise AdminApiError("未找到该用户的会话记录", status_code=404)
+            private_umo = str(entry.get("private_umo", "") or "").strip()
+            owner_name = str(entry.get("owner_name", "") or "群友").strip()
+        if not private_umo:
+            raise AdminApiError("该用户缺少私聊会话 UMO，无法主动私聊提醒", status_code=400)
+        await self.plugin._notify_user_session_invalid(private_umo, owner_name)
+        return {"reminded": key, "owner_name": owner_name}
+
+    async def batch_targets(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Apply batch enable / pause / edit / delete across multiple targets atomically."""
+        await self.plugin._ensure_state_loaded()
+        raw_keys = body.get("keys")
+        if not isinstance(raw_keys, list) or not raw_keys:
+            raise AdminApiError("请先勾选至少一个监控目标", status_code=400)
+        keys = [normalize_account_key(str(k)) for k in raw_keys if str(k).strip()]
+        keys = list(dict.fromkeys(k for k in keys if k))
+        if not keys:
+            raise AdminApiError("未提供有效的目标 key", status_code=400)
+
+        action = str(body.get("action", "edit") or "edit").strip().lower()
+        if action not in {"enable", "pause", "delete", "edit"}:
+            raise AdminApiError(f"不支持的批量操作：{action}", status_code=400)
+
+        parsed_threshold: tuple[float, str] | None = None
+        if action == "edit" and str(body.get("threshold", "") or "").strip():
+            parsed_threshold = parse_price_threshold(str(body["threshold"]))
+            if parsed_threshold is None:
+                raise AdminApiError(f"无法解析价格门槛：{body['threshold']}", status_code=400)
+
+        affected = 0
+        async with self.plugin._state_lock:
+            for key in keys:
+                target = self.plugin._targets.get(key)
+                if target is None:
+                    continue
+                if action == "delete":
+                    self.plugin._targets.pop(key, None)
+                    self.plugin._deleted_presets.add(key)
+                    for sub in self.plugin._subscriptions.values():
+                        if key in sub.accounts:
+                            sub.accounts = [a for a in sub.accounts if a != key]
+                    affected += 1
+                elif action == "enable":
+                    target.enabled = True
+                    affected += 1
+                elif action == "pause":
+                    target.enabled = False
+                    affected += 1
+                else:
+                    grp = str(body.get("group", "") or "").strip()[:32]
+                    if grp:
+                        target.group = grp
+                    if "owner_is_admin" in body and body["owner_is_admin"] is not None:
+                        target.owner_is_admin = bool(body["owner_is_admin"])
+                        oname = str(body.get("owner_name", "") or "").strip()[:40]
+                        if target.owner_is_admin:
+                            target.owner_name = oname or "管理员"
+                            target.owner_id = "admin"
+                        else:
+                            target.owner_name = oname or "群友"
+                            target.owner_id = f"other:{target.owner_name}"
+                    if parsed_threshold is not None:
+                        target.min_price_amount, target.min_price_currency = parsed_threshold
+                    if "enabled" in body and body["enabled"] is not None:
+                        target.enabled = bool(body["enabled"])
+                    target.from_preset = False
+                    affected += 1
+            ok = await self.plugin._save_state_locked()
+
+        if not ok:
+            raise AdminApiError("批量保存失败", status_code=500)
+        self.plugin._engine.trigger_reconcile()
+        return {"action": action, "affected": affected}
+
 
 def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
     """Register native AstrBot Plugin View Web APIs via ``context.register_web_api``.
@@ -833,6 +1012,26 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         except Exception as exc:
             return _err(exc)
 
+    async def api_sessions():
+        try:
+            return _ok(await service.list_sessions())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_sessions_delete():
+        try:
+            body = await _read_body()
+            return _ok(await service.delete_user_session(str(body.get("user_key", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_sessions_remind():
+        try:
+            body = await _read_body()
+            return _ok(await service.remind_user_session(str(body.get("user_key", ""))))
+        except Exception as exc:
+            return _err(exc)
+
     async def api_targets():
         try:
             return _ok(await service.list_targets())
@@ -862,6 +1061,12 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         try:
             body = await _read_body()
             return _ok(await service.delete_target(str(body.get("key", ""))))
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_targets_batch():
+        try:
+            return _ok(await service.batch_targets(await _read_body()))
         except Exception as exc:
             return _err(exc)
 
@@ -936,11 +1141,15 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
         (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
         (f"/{PLUGIN_NAME}/session", api_session, ["POST"], "更新或清除运行时 POESESSID"),
+        (f"/{PLUGIN_NAME}/sessions", api_sessions, ["GET"], "获取脱敏 POESESSID 会话池明细"),
+        (f"/{PLUGIN_NAME}/sessions/delete", api_sessions_delete, ["POST"], "移除指定用户的 POESESSID"),
+        (f"/{PLUGIN_NAME}/sessions/remind", api_sessions_remind, ["POST"], "私聊提醒指定用户更新 POESESSID"),
         (f"/{PLUGIN_NAME}/targets", api_targets, ["GET"], "获取监控主播名单"),
         (f"/{PLUGIN_NAME}/targets/upsert", api_targets_upsert, ["POST"], "添加或更新监控目标"),
         (f"/{PLUGIN_NAME}/targets/bulk", api_targets_bulk, ["POST"], "批量导入监控名单"),
         (f"/{PLUGIN_NAME}/targets/edit", api_targets_edit, ["POST"], "编辑监控目标"),
         (f"/{PLUGIN_NAME}/targets/delete", api_targets_delete, ["POST"], "删除监控目标"),
+        (f"/{PLUGIN_NAME}/targets/batch", api_targets_batch, ["POST"], "批量操作多个监控目标"),
         (f"/{PLUGIN_NAME}/targets/check", api_targets_check, ["POST"], "手动拉取指定目标上架"),
         (f"/{PLUGIN_NAME}/feed", api_feed, ["GET"], "获取实时上架动态流"),
         (f"/{PLUGIN_NAME}/lookup", api_lookup, ["POST"], "网页版快捷商查"),

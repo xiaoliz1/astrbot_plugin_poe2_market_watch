@@ -60,7 +60,7 @@ KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.8.0",
+    "1.9.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -473,10 +473,31 @@ class Poe2MarketWatchPlugin(Star):
             admin_only = admin_only.strip().casefold() in {"1", "true", "yes", "on", "是"}
         if not admin_only:
             return True
-        is_admin = getattr(event, "is_admin", None)
-        if callable(is_admin):
-            return bool(is_admin())
-        return False
+        return self._is_event_admin(event)
+
+    def _can_modify_target(
+        self, event: AstrMessageEvent, target: WatchTarget
+    ) -> tuple[bool, str]:
+        """Allow admins to edit/delete any target; non-admins may only modify their own."""
+        if self._is_event_admin(event):
+            return True, ""
+        sender_key = self._user_key(event)
+        if (
+            not target.owner_is_admin
+            and target.owner_id
+            and sender_key
+            and target.owner_id == sender_key
+        ):
+            return True, ""
+        owner_desc = (
+            "管理员"
+            if target.owner_is_admin
+            else (target.owner_name or "其他群友")
+        )
+        return (
+            False,
+            f"⛔ 权限不足：你只能修改或删除自己添加的监控目标（当前目标归属：{owner_desc}）。如需调整请联系管理员。",
+        )
 
     def _find_target_locked(self, query: str) -> WatchTarget | None:
         """Resolve a target by account name or alias (case-insensitive)."""
@@ -565,6 +586,10 @@ class Poe2MarketWatchPlugin(Star):
             self._deleted_presets.discard(target.key)
             existed = self._targets.get(target.key)
             if existed is not None:
+                allowed, deny_msg = self._can_modify_target(event, existed)
+                if not allowed:
+                    yield event.plain_result(deny_msg)
+                    return
                 existed.alias = target.alias or existed.alias
                 existed.group = target.group or existed.group
                 existed.live = target.live
@@ -629,6 +654,7 @@ class Poe2MarketWatchPlugin(Star):
 
         added = 0
         updated = 0
+        skipped = 0
         async with self._state_lock:
             for item in parsed:
                 self._deleted_presets.discard(item.key)
@@ -640,6 +666,10 @@ class Poe2MarketWatchPlugin(Star):
                     self._targets[item.key] = item
                     added += 1
                 else:
+                    allowed, _ = self._can_modify_target(event, existed)
+                    if not allowed:
+                        skipped += 1
+                        continue
                     if item.alias:
                         existed.alias = item.alias
                     if item.group != DEFAULT_GROUP or not existed.group:
@@ -662,8 +692,9 @@ class Poe2MarketWatchPlugin(Star):
             yield event.plain_result("批量保存失败，请稍后重试。")
             return
         self._engine.trigger_reconcile()
+        skip_note = f"，跳过 {skipped} 人（归属他人无权覆盖）" if skipped else ""
         yield event.plain_result(
-            f"✅ 批量导入完成：新增 {added} 人，更新 {updated} 人，当前共监控 {total} 人。\n"
+            f"✅ 批量导入完成：新增 {added} 人，更新 {updated} 人{skip_note}，当前共监控 {total} 人。\n"
             "新账号将在下一轮错峰轮询中静默建立基线（受 GGG 限流自动保护，不撞封禁）。"
         )
 
@@ -688,6 +719,10 @@ class Poe2MarketWatchPlugin(Star):
             target = self._find_target_locked(query)
             if target is None:
                 yield event.plain_result(f"未找到监控目标「{query}」，请先发送 /市集列表 查看。")
+                return
+            allowed, deny_msg = self._can_modify_target(event, target)
+            if not allowed:
+                yield event.plain_result(deny_msg)
                 return
             changed_notes: list[str] = []
             for token in updates:
@@ -751,6 +786,10 @@ class Poe2MarketWatchPlugin(Star):
             target = self._find_target_locked(query)
             if target is None:
                 yield event.plain_result(f"未找到监控目标「{query}」。")
+                return
+            allowed, deny_msg = self._can_modify_target(event, target)
+            if not allowed:
+                yield event.plain_result(deny_msg)
                 return
             removed_name = target.display_name
             removed_key = target.key
@@ -1295,6 +1334,10 @@ class Poe2MarketWatchPlugin(Star):
             if target is None:
                 yield event.plain_result(f"未找到监控目标「{query}」，请先发送 /市集列表 查看。")
                 return
+            allowed, deny_msg = self._can_modify_target(event, target)
+            if not allowed:
+                yield event.plain_result(deny_msg)
+                return
             snapshot = copy.deepcopy(target)
 
         if snapshot.recent_listings:
@@ -1348,6 +1391,10 @@ class Poe2MarketWatchPlugin(Star):
             target = self._find_target_locked(query)
             if target is None:
                 yield event.plain_result(f"未找到监控目标「{query}」。")
+                return
+            allowed, deny_msg = self._can_modify_target(event, target)
+            if not allowed:
+                yield event.plain_result(deny_msg)
                 return
             target_key = target.key
             display = target.display_name

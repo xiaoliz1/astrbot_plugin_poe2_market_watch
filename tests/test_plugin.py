@@ -1086,7 +1086,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("confirmModal", idx_resp.text)
 
             # 1b. Native AstrBot sidebar Web APIs registered on context!
-            self.assertEqual(plugin._astrbot_web_api_count, 15)
+            self.assertEqual(plugin._astrbot_web_api_count, 19)
             registered_routes = {r[0]: r[1] for r in ctx.registered_web_apis}
             self.assertIn("/astrbot_plugin_poe2_market_watch/overview", registered_routes)
             self.assertIn("/astrbot_plugin_poe2_market_watch/targets/bulk", registered_routes)
@@ -1615,6 +1615,195 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             others_feed = await plugin._admin_service.get_feed(owner="others")
             self.assertEqual([x["id"] for x in mine_feed["items"]], ["a1"])
             self.assertEqual([x["id"] for x in others_feed["items"]], ["b1"])
+        finally:
+            await plugin.terminate()
+
+
+    async def test_price_drop_alert_permissions_session_pool_and_batch(self) -> None:
+        # 1. Price drop detection (#2)
+        client = FakeTradeClient()
+        item_200 = _sample_fetch_entry(
+            "drop_1",
+            name="Headhunter",
+            type_line="Heavy Belt",
+            rarity="Unique",
+            amount=200,
+            currency="divine",
+        )
+        client.fetch_db = {"drop_1": item_200}
+        client.search_results["belton#3929"] = ("q_drop", ["drop_1"])
+
+        target = WatchTarget(account="Belton#3929", alias="Belton", group="做装大佬")
+        targets = {target.key: target}
+        subs = {"qq:GroupMessage:555": ChatSubscription(umo="qq:GroupMessage:555")}
+        notices: list[tuple[str, str, bytes | None]] = []
+
+        async def fake_send(
+            umo: str,
+            text: str,
+            _imgs: list[str],
+            card_png: bytes | None = None,
+            fallback_text: str = "",
+        ) -> bool:
+            notices.append((umo, fallback_text or text, card_png))
+            return True
+
+        async def fake_persist() -> bool:
+            return True
+
+        cfg = {
+            "monitor_enabled": True,
+            "poe2_session_id": "drop_sid_1",
+            "price_drop_alert_enabled": True,
+            "price_drop_min_percent": 15,
+            "card_image_enabled": True,
+        }
+        engine = MarketMonitorEngine(
+            client=client,  # type: ignore[arg-type]
+            get_config=lambda k, d=None: cfg.get(k, d),
+            send_notice=fake_send,
+            persist_state=fake_persist,
+            state_lock=asyncio.Lock(),
+            targets=targets,
+            subscriptions=subs,
+        )
+
+        # Baseline at 200d -> no notification, records known_prices
+        await engine.poll_target(target.key)
+        self.assertEqual(len(notices), 0)
+        self.assertEqual(target.known_prices["drop_1"]["amount"], 200.0)
+
+        # Small drop to 190d (-5% < 15%) -> no alert
+        client.fetch_db["drop_1"] = _sample_fetch_entry(
+            "drop_1", name="Headhunter", type_line="Heavy Belt", rarity="Unique", amount=190, currency="divine"
+        )
+        await engine.poll_target(target.key, refresh_recent=True)
+        self.assertEqual(len(notices), 0)
+        self.assertEqual(target.known_prices["drop_1"]["amount"], 190.0)
+
+        # Big drop to 120d (-36.8% >= 15%) -> fires price drop alert + PNG card!
+        client.fetch_db["drop_1"] = _sample_fetch_entry(
+            "drop_1", name="Headhunter", type_line="Heavy Belt", rarity="Unique", amount=120, currency="divine"
+        )
+        await engine.poll_target(target.key, refresh_recent=True)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("降价捡漏", notices[0][1])
+        self.assertIn("120 神圣石", notices[0][1])
+        self.assertIn("原 190 神圣石", notices[0][1])
+        assert notices[0][2] is not None
+        self.assertTrue(notices[0][2].startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # Re-polling at same 120d -> no duplicate alert!
+        notices.clear()
+        await engine.poll_target(target.key, refresh_recent=True)
+        self.assertEqual(len(notices), 0)
+
+        # 2. Multi-user permission isolation (#4), Session pool API (#3), Batch targets (#5)
+        ctx = Context()
+        pcfg = AstrBotConfig(
+            {
+                "monitor_enabled": False,
+                "admin_only_manage": False,
+                "require_user_session": True,
+            }
+        )
+        plugin = Poe2MarketWatchPlugin(ctx, pcfg)
+        try:
+            await plugin._ensure_state_loaded()
+
+            async def run_cmd(coro_gen) -> str:
+                return "\n".join([str(x) async for x in coro_gen])
+
+            # Admin adds Belton; Friend adds FriendA
+            await run_cmd(
+                plugin.cmd_add_target(
+                    AstrMessageEvent("/市集添加 Belton#3929 Belton 做装大佬", is_admin=True, sender_id="1", sender_name="管理")
+                )
+            )
+            await run_cmd(
+                plugin.cmd_add_target(
+                    AstrMessageEvent("/市集添加 FriendA#1111 友A 热门主播", is_admin=False, sender_id="2", sender_name="小李")
+                )
+            )
+
+            # Non-admin tries to delete/edit/overwrite Admin's Belton -> DENIED!
+            deny_del = await run_cmd(
+                plugin.cmd_remove_target(
+                    AstrMessageEvent("/市集删除 Belton", is_admin=False, sender_id="2", sender_name="小李")
+                )
+            )
+            self.assertIn("权限不足", deny_del)
+            self.assertIn("belton#3929", plugin._targets)
+
+            deny_edit = await run_cmd(
+                plugin.cmd_edit_target(
+                    AstrMessageEvent("/市集编辑 Belton off", is_admin=False, sender_id="2", sender_name="小李")
+                )
+            )
+            self.assertIn("权限不足", deny_edit)
+            self.assertTrue(plugin._targets["belton#3929"].enabled)
+
+            # Non-admin CAN edit & delete own target FriendA
+            ok_edit = await run_cmd(
+                plugin.cmd_edit_target(
+                    AstrMessageEvent("/市集编辑 友A min=2d", is_admin=False, sender_id="2", sender_name="小李")
+                )
+            )
+            self.assertIn("已更新", ok_edit)
+            self.assertEqual(plugin._targets["frienda#1111"].min_price_amount, 2.0)
+
+            # Session pool API (#3): bind user session, list masked, remind, delete
+            await run_cmd(
+                plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 secret_cookie_xyz987",
+                        umo="qq:FriendMessage:2",
+                        is_private=True,
+                        is_admin=False,
+                        sender_id="2",
+                        sender_name="小李",
+                    )
+                )
+            )
+            sessions = await plugin._admin_service.list_sessions()
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(sessions[0]["owner_name"], "小李")
+            self.assertEqual(sessions[0]["status"], "valid")
+            self.assertNotIn("secret_cookie_xyz987", str(sessions))
+
+            rem = await plugin._admin_service.remind_user_session("qq:2")
+            self.assertEqual(rem["owner_name"], "小李")
+            self.assertTrue(any(u == "qq:FriendMessage:2" for u, _ in ctx.sent))
+
+            await plugin._admin_service.delete_user_session("qq:2")
+            self.assertEqual(await plugin._admin_service.list_sessions(), [])
+
+            # Batch targets API (#5): pause, edit group/owner/threshold, delete
+            b_pause = await plugin._admin_service.batch_targets(
+                {"action": "pause", "keys": ["belton#3929", "frienda#1111"]}
+            )
+            self.assertEqual(b_pause["affected"], 2)
+            self.assertFalse(plugin._targets["belton#3929"].enabled)
+
+            b_edit = await plugin._admin_service.batch_targets(
+                {
+                    "action": "edit",
+                    "keys": ["belton#3929", "frienda#1111"],
+                    "group": "精选大货",
+                    "owner_is_admin": True,
+                    "threshold": "3d",
+                }
+            )
+            self.assertEqual(b_edit["affected"], 2)
+            self.assertEqual(plugin._targets["frienda#1111"].group, "精选大货")
+            self.assertTrue(plugin._targets["frienda#1111"].owner_is_admin)
+            self.assertEqual(plugin._targets["belton#3929"].min_price_amount, 3.0)
+
+            b_del = await plugin._admin_service.batch_targets(
+                {"action": "delete", "keys": ["frienda#1111"]}
+            )
+            self.assertEqual(b_del["affected"], 1)
+            self.assertNotIn("frienda#1111", plugin._targets)
         finally:
             await plugin.terminate()
 

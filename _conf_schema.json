@@ -70,6 +70,19 @@
     "default": 0.0,
     "hint": "设为 1 表示全插件默认只推 ≥1 神圣石的上架；各群聊与单人目标可再设更高门槛。"
   },
+  "price_drop_alert_enabled": {
+    "type": "bool",
+    "description": "开启大幅降价捡漏提醒（检测同一件在售物品改价降价）",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "主播将已上架的高价装备改价清仓时，若降幅达到设定百分比，会额外推送一条「📉降价捡漏」通知。"
+  },
+  "price_drop_min_percent": {
+    "type": "int",
+    "description": "触发降价提醒的最低降幅百分比（1-90，默认 15%）",
+    "default": 15,
+    "hint": "例如设为 15 表示同一件装备从 200 神圣石降到 ≤170 神圣石（降幅 ≥15%）时触发推送。"
+  },
   "max_details_per_notice": {
     "type": "int",
     "description": "单条通知最多展开几件物品详情（1-10）",

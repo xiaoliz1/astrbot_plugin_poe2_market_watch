@@ -66,6 +66,10 @@ def format_single_listing_lines(
     lines = [f"{emoji} [{rarity_zh}] {item_name}{meta_suffix}"]
 
     price_str = format_price_with_estimate(listing)
+    if listing.get("price_dropped") and listing.get("old_price_text"):
+        pct = listing.get("price_drop_pct")
+        pct_str = f"-{pct:g}%" if isinstance(pct, (int, float)) else "降价"
+        price_str = f"📉 {price_str}（原 {listing['old_price_text']}，{pct_str}）"
     method = str(listing.get("method") or "市集上架")
     when = format_listing_time(listing.get("indexed"))
     lines.append(f"   💰 {price_str}｜{method}｜{when}")
@@ -90,11 +94,14 @@ def format_listing_notification(
     """Format a batched QQ push notification for one player's newly listed items."""
     if not listings:
         return ""
-    badge = "⚡实时" if source_mode == "live" else "🔄轮询"
+    if source_mode == "price_drop":
+        badge = "📉降价捡漏"
+        action_text = f"降价 {len(listings)} 件物品"
+    else:
+        badge = "⚡实时" if source_mode == "live" else "🔄轮询"
+        action_text = f"新上架 {len(listings)} 件物品"
     group_tag = f"[{target.group}] " if target.group else ""
-    header = (
-        f"🛒 {group_tag}{target.display_name} 新上架 {len(listings)} 件物品（{badge}）"
-    )
+    header = f"🛒 {group_tag}{target.display_name} {action_text}（{badge}）"
     lines = [header]
 
     visible = listings[: max(1, max_details)]

@@ -20,6 +20,7 @@ from .localization import (
 
 SEEN_IDS_LIMIT = 2000
 RECENT_LISTINGS_LIMIT = 20
+KNOWN_PRICES_LIMIT = 400
 DEFAULT_GROUP = "默认分组"
 
 
@@ -54,6 +55,7 @@ class WatchTarget:
     baseline_ready: bool = False
     seen_ids: list[str] = field(default_factory=list)
     recent_listings: list[dict[str, Any]] = field(default_factory=list)
+    known_prices: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_query_id: str = ""
     last_checked_at: str | None = None
     last_listing_at: str | None = None
@@ -75,6 +77,7 @@ class WatchTarget:
         self.baseline_ready = False
         self.seen_ids = []
         self.recent_listings = []
+        self.known_prices = {}
         self.last_query_id = ""
         self.last_error = None
 
@@ -95,6 +98,7 @@ class WatchTarget:
             "baseline_ready": bool(self.baseline_ready),
             "seen_ids": self.seen_ids[:SEEN_IDS_LIMIT],
             "recent_listings": self.recent_listings[:RECENT_LISTINGS_LIMIT],
+            "known_prices": dict(list(self.known_prices.items())[-KNOWN_PRICES_LIMIT:]),
             "last_query_id": self.last_query_id,
             "last_checked_at": self.last_checked_at,
             "last_listing_at": self.last_listing_at,
@@ -121,6 +125,12 @@ class WatchTarget:
             if isinstance(recent_raw, list)
             else []
         )
+        kp_raw = payload.get("known_prices", {})
+        known_prices: dict[str, dict[str, Any]] = {}
+        if isinstance(kp_raw, dict):
+            for k, v in list(kp_raw.items())[-KNOWN_PRICES_LIMIT:]:
+                if isinstance(k, str) and k and isinstance(v, dict):
+                    known_prices[k] = v
         try:
             min_amt = max(0.0, float(payload.get("min_price_amount", 0.0) or 0.0))
         except (TypeError, ValueError):
@@ -145,6 +155,7 @@ class WatchTarget:
             baseline_ready=bool(payload.get("baseline_ready", False)),
             seen_ids=seen,
             recent_listings=recent,
+            known_prices=known_prices,
             last_query_id=str(payload.get("last_query_id", "") or "").strip(),
             last_checked_at=str(payload["last_checked_at"])
             if payload.get("last_checked_at")

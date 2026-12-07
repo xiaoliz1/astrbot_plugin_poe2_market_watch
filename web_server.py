@@ -120,12 +120,16 @@ class MarketWatchWebServer:
         app.router.add_get("/api/overview", self.handle_overview)
         app.router.add_post("/api/refresh-league", self.handle_refresh_league)
         app.router.add_post("/api/session", self.handle_set_session)
+        app.router.add_get("/api/sessions", self.handle_list_sessions)
+        app.router.add_post("/api/sessions/delete", self.handle_delete_session)
+        app.router.add_post("/api/sessions/remind", self.handle_remind_session)
 
         app.router.add_get("/api/targets", self.handle_list_targets)
         app.router.add_post("/api/targets/upsert", self.handle_upsert_target)
         app.router.add_post("/api/targets/bulk", self.handle_bulk_targets)
         app.router.add_post("/api/targets/edit", self.handle_edit_target)
         app.router.add_post("/api/targets/delete", self.handle_delete_target)
+        app.router.add_post("/api/targets/batch", self.handle_batch_targets)
         app.router.add_post("/api/targets/check", self.handle_check_target)
 
         app.router.add_get("/api/feed", self.handle_feed)
@@ -255,6 +259,17 @@ class MarketWatchWebServer:
     async def handle_set_session(self, request: web.Request) -> web.Response:
         return self._ok(await self.service.set_session(await self._read_json(request)))
 
+    async def handle_list_sessions(self, _request: web.Request) -> web.Response:
+        return self._ok(await self.service.list_sessions())
+
+    async def handle_delete_session(self, request: web.Request) -> web.Response:
+        body = await self._read_json(request)
+        return self._ok(await self.service.delete_user_session(str(body.get("user_key", ""))))
+
+    async def handle_remind_session(self, request: web.Request) -> web.Response:
+        body = await self._read_json(request)
+        return self._ok(await self.service.remind_user_session(str(body.get("user_key", ""))))
+
     async def handle_list_targets(self, _request: web.Request) -> web.Response:
         return self._ok(await self.service.list_targets())
 
@@ -271,6 +286,9 @@ class MarketWatchWebServer:
     async def handle_delete_target(self, request: web.Request) -> web.Response:
         body = await self._read_json(request)
         return self._ok(await self.service.delete_target(str(body.get("key", ""))))
+
+    async def handle_batch_targets(self, request: web.Request) -> web.Response:
+        return self._ok(await self.service.batch_targets(await self._read_json(request)))
 
     async def handle_check_target(self, request: web.Request) -> web.Response:
         body = await self._read_json(request)

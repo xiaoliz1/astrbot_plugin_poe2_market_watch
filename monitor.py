@@ -7,12 +7,14 @@ import copy
 import hashlib
 import logging
 from datetime import datetime
+import time
 from typing import Any, Awaitable, Callable
 
 from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import format_listing_notification
-from .localization import ExchangeRates
+from .localization import ExchangeRates, canonical_currency
 from .models import (
+    KNOWN_PRICES_LIMIT,
     RECENT_LISTINGS_LIMIT,
     SEEN_IDS_LIMIT,
     ChatSubscription,
@@ -40,6 +42,7 @@ SessionInvalidNotifyCallback = Callable[[str, str], Awaitable[None]]
 
 MAX_NEW_FETCH_PER_CYCLE = 20
 LIVE_MAX_HARD_CAP = 18
+PRICE_DROP_CHECK_INTERVAL_SECONDS = 300.0
 
 
 class MarketMonitorEngine:
@@ -74,6 +77,7 @@ class MarketMonitorEngine:
         self._live_tasks: dict[str, asyncio.Task[None]] = {}
         self._active_live_keys: set[str] = set()
         self._target_locks: dict[str, asyncio.Lock] = {}
+        self._last_price_check_at: dict[str, float] = {}
         self._stopped = False
 
         self.session_invalid = False
@@ -665,6 +669,67 @@ class MarketMonitorEngine:
                 source_mode="live",
             )
 
+    @staticmethod
+    def _record_known_price(target: WatchTarget, item: dict[str, Any]) -> None:
+        item_id = str(item.get("id", "") or "").strip()
+        amt = item.get("price_amount")
+        cur = canonical_currency(str(item.get("price_currency", "") or ""))
+        if not item_id or amt is None or not cur:
+            return
+        try:
+            famt = float(amt)
+        except (TypeError, ValueError):
+            return
+        if famt <= 0:
+            return
+        target.known_prices[item_id] = {
+            "amount": famt,
+            "currency": cur,
+            "divine": item.get("divine_value"),
+            "text": str(item.get("price_text") or ""),
+        }
+        while len(target.known_prices) > KNOWN_PRICES_LIMIT:
+            target.known_prices.pop(next(iter(target.known_prices)))
+
+    @staticmethod
+    def _detect_price_drop(
+        old_price: dict[str, Any] | None,
+        new_item: dict[str, Any],
+        min_drop_percent: float,
+    ) -> float | None:
+        if not isinstance(old_price, dict):
+            return None
+        new_amt = new_item.get("price_amount")
+        new_cur = canonical_currency(str(new_item.get("price_currency", "") or ""))
+        if new_amt is None or not new_cur:
+            return None
+        try:
+            new_famt = float(new_amt)
+            old_famt = float(old_price.get("amount") or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if new_famt <= 0 or old_famt <= 0:
+            return None
+
+        old_cur = canonical_currency(str(old_price.get("currency", "") or ""))
+        if old_cur and old_cur == new_cur:
+            old_val, new_val = old_famt, new_famt
+        else:
+            old_div = old_price.get("divine")
+            new_div = new_item.get("divine_value")
+            if not isinstance(old_div, (int, float)) or not isinstance(new_div, (int, float)):
+                return None
+            old_val, new_val = float(old_div), float(new_div)
+            if old_val <= 0 or new_val <= 0:
+                return None
+
+        if new_val >= old_val:
+            return None
+        drop_pct = ((old_val - new_val) / old_val) * 100.0
+        if drop_pct + 1e-6 >= max(1.0, float(min_drop_percent)):
+            return round(drop_pct, 1)
+        return None
+
     async def poll_target(
         self,
         target_key: str,
@@ -756,24 +821,47 @@ class MarketMonitorEngine:
                 )
                 return query_id
 
+            price_drop_enabled = self._bool_cfg("price_drop_alert_enabled", True)
             unseen_ids = [item_id for item_id in item_ids if item_id not in seen_set]
             if not unseen_ids:
-                if refresh_recent and item_ids and query_id:
+                now_mono = time.monotonic()
+                due_price_check = (
+                    price_drop_enabled
+                    and bool(item_ids)
+                    and bool(query_id)
+                    and (
+                        refresh_recent
+                        or (
+                            now_mono - self._last_price_check_at.get(target_key, 0.0)
+                            >= PRICE_DROP_CHECK_INTERVAL_SECONDS
+                        )
+                    )
+                )
+                if (refresh_recent or due_price_check) and item_ids and query_id:
+                    fetch_count = 10 if due_price_check else 6
                     try:
                         refreshed_entries = await self.client.fetch_listings(
                             query_id,
-                            item_ids[:6],
+                            item_ids[:fetch_count],
                             session_id=session_id,
-                            max_items=6,
+                            max_items=fetch_count,
+                            allow_anonymous_fallback=allow_anon,
                         )
+                    except SessionAuthError as exc:
+                        if session_id:
+                            self._mark_session_invalid(session_id, str(exc))
+                        refreshed_entries = []
                     except TradeApiError:
                         refreshed_entries = []
+                    self._last_price_check_at[target_key] = now_mono
                     if refreshed_entries:
-                        await self._refresh_recent_cache(
+                        await self._process_seen_price_updates(
                             target_key=target_key,
                             ctx=ctx,
                             query_id=query_id,
                             raw_entries=refreshed_entries,
+                            detect_drops=price_drop_enabled,
+                            replace_recent=refresh_recent,
                         )
                         return query_id
                 await self._record_target_checked(
@@ -781,15 +869,22 @@ class MarketMonitorEngine:
                 )
                 return query_id
 
+            # Piggyback top seen items into remaining slots of the first 10-item fetch batch for free!
+            fetch_ids = list(unseen_ids[:MAX_NEW_FETCH_PER_CYCLE])
+            if price_drop_enabled and len(fetch_ids) < 10:
+                free_slots = 10 - len(fetch_ids)
+                piggyback = [i for i in item_ids[:10] if i in seen_set][:free_slots]
+                fetch_ids.extend(piggyback)
+
             raw_entries: list[dict[str, Any]] = []
             fetch_ok = False
             for _attempt in range(max_attempts):
                 try:
                     raw_entries = await self.client.fetch_listings(
                         query_id,
-                        unseen_ids[:MAX_NEW_FETCH_PER_CYCLE],
+                        fetch_ids,
                         session_id=session_id,
-                        max_items=MAX_NEW_FETCH_PER_CYCLE,
+                        max_items=len(fetch_ids),
                         allow_anonymous_fallback=allow_anon,
                     )
                     fetch_ok = True
@@ -808,6 +903,9 @@ class MarketMonitorEngine:
                     return query_id
             if not fetch_ok:
                 return query_id
+
+            if price_drop_enabled and len(fetch_ids) > len(unseen_ids[:MAX_NEW_FETCH_PER_CYCLE]):
+                self._last_price_check_at[target_key] = time.monotonic()
 
             await self._commit_and_notify(
                 target_key=target_key,
@@ -844,17 +942,22 @@ class MarketMonitorEngine:
             target.last_error = None
             await self._persist_state()
 
-    async def _refresh_recent_cache(
+    async def _process_seen_price_updates(
         self,
         *,
         target_key: str,
         ctx: LeagueContext,
         query_id: str,
         raw_entries: list[dict[str, Any]],
+        detect_drops: bool = True,
+        replace_recent: bool = False,
     ) -> None:
-        """Refresh cached recent listings (e.g. after manual check or localization upgrade)."""
+        """Refresh seen listings' prices and fire price-drop notifications when triggered."""
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        min_drop_pct = self._int_cfg("price_drop_min_percent", 15, 1, 90)
+        dropped_items: list[dict[str, Any]] = []
+
         async with self._state_lock:
             target = self.targets.get(target_key)
             if target is None:
@@ -864,25 +967,80 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
-            normalized = [
-                item
-                for entry in raw_entries
-                if (
-                    item := normalize_fetched_listing(
-                        entry,
-                        target=target,
-                        league=ctx.league,
-                        query_id=query_id,
-                        rates=ctx.rates,
-                        max_mods=max_mods,
-                        region=ctx.region,
-                    )
+
+            normalized: list[dict[str, Any]] = []
+            for entry in raw_entries:
+                norm = normalize_fetched_listing(
+                    entry,
+                    target=target,
+                    league=ctx.league,
+                    query_id=query_id,
+                    rates=ctx.rates,
+                    max_mods=max_mods,
+                    region=ctx.region,
                 )
-                is not None
-            ]
+                if norm is None:
+                    continue
+                item_id = norm["id"]
+                if detect_drops and item_id in target.known_prices:
+                    old_price = target.known_prices.get(item_id)
+                    drop_pct = self._detect_price_drop(old_price, norm, min_drop_pct)
+                    if drop_pct is not None and isinstance(old_price, dict):
+                        norm["price_dropped"] = True
+                        norm["old_price_text"] = str(old_price.get("text") or "")
+                        norm["price_drop_pct"] = drop_pct
+                        dropped_items.append(norm)
+                self._record_known_price(target, norm)
+                normalized.append(norm)
+
             if normalized:
-                target.recent_listings = normalized[:RECENT_LISTINGS_LIMIT]
+                if replace_recent:
+                    target.recent_listings = normalized[:RECENT_LISTINGS_LIMIT]
+                else:
+                    by_id = {n["id"]: n for n in normalized}
+                    updated_recent = [
+                        by_id.get(old.get("id", ""), old)
+                        for old in target.recent_listings
+                    ]
+                    existing_recent_ids = {x.get("id") for x in updated_recent}
+                    extras = [n for n in dropped_items if n["id"] not in existing_recent_ids]
+                    target.recent_listings = (extras + updated_recent)[:RECENT_LISTINGS_LIMIT]
+
+            target_snapshot = copy.deepcopy(target)
+            subs_snapshot = [
+                copy.deepcopy(sub)
+                for sub in self.subscriptions.values()
+                if sub.matches_target(target)
+            ]
             await self._persist_state()
+
+        if dropped_items and subs_snapshot:
+            await self._dispatch_notifications(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                items=dropped_items,
+                ctx=ctx,
+                source_mode="price_drop",
+            )
+
+    async def _refresh_recent_cache(
+        self,
+        *,
+        target_key: str,
+        ctx: LeagueContext,
+        query_id: str,
+        raw_entries: list[dict[str, Any]],
+    ) -> None:
+        """Backward-compat wrapper for refreshing cached recent listings."""
+        await self._process_seen_price_updates(
+            target_key=target_key,
+            ctx=ctx,
+            query_id=query_id,
+            raw_entries=raw_entries,
+            detect_drops=False,
+            replace_recent=True,
+        )
 
     async def _commit_baseline(
         self,
@@ -922,6 +1080,8 @@ class MarketMonitorEngine:
                 is not None
             ]
             target.recent_listings = normalized_samples[:RECENT_LISTINGS_LIMIT]
+            for sample in normalized_samples:
+                self._record_known_price(target, sample)
             if normalized_samples:
                 target.last_listing_at = normalized_samples[0].get("indexed") or now_iso
             await self._persist_state()
@@ -962,7 +1122,11 @@ class MarketMonitorEngine:
             target.last_error = None
 
             existing_seen = set(target.seen_ids)
+            price_drop_enabled = self._bool_cfg("price_drop_alert_enabled", True)
+            min_drop_pct = self._int_cfg("price_drop_min_percent", 15, 1, 90)
             normalized_new: list[dict[str, Any]] = []
+            dropped_seen: list[dict[str, Any]] = []
+            updated_seen_by_id: dict[str, dict[str, Any]] = {}
             for entry in raw_new_entries:
                 norm = normalize_fetched_listing(
                     entry,
@@ -973,9 +1137,23 @@ class MarketMonitorEngine:
                     max_mods=max_mods,
                     region=region,
                 )
-                if norm is not None and norm["id"] not in existing_seen:
+                if norm is None:
+                    continue
+                item_id = norm["id"]
+                if item_id not in existing_seen:
                     normalized_new.append(norm)
-                    existing_seen.add(norm["id"])
+                    existing_seen.add(item_id)
+                else:
+                    if price_drop_enabled and item_id in target.known_prices:
+                        old_price = target.known_prices.get(item_id)
+                        drop_pct = self._detect_price_drop(old_price, norm, min_drop_pct)
+                        if drop_pct is not None and isinstance(old_price, dict):
+                            norm["price_dropped"] = True
+                            norm["old_price_text"] = str(old_price.get("text") or "")
+                            norm["price_drop_pct"] = drop_pct
+                            dropped_seen.append(norm)
+                    updated_seen_by_id[item_id] = norm
+                self._record_known_price(target, norm)
 
             merged_seen = list(
                 dict.fromkeys(
@@ -987,17 +1165,16 @@ class MarketMonitorEngine:
             target.seen_ids = merged_seen
             target.baseline_ready = True
 
-            if normalized_new:
+            if normalized_new or updated_seen_by_id:
                 new_ids_set = {n["id"] for n in normalized_new}
-                target.recent_listings = (
-                    normalized_new
-                    + [
-                        old
-                        for old in target.recent_listings
-                        if old.get("id") not in new_ids_set
-                    ]
-                )[:RECENT_LISTINGS_LIMIT]
-                target.last_listing_at = normalized_new[0].get("indexed") or now_iso
+                refreshed_old = [
+                    updated_seen_by_id.get(old.get("id", ""), old)
+                    for old in target.recent_listings
+                    if old.get("id") not in new_ids_set
+                ]
+                target.recent_listings = (normalized_new + refreshed_old)[:RECENT_LISTINGS_LIMIT]
+                if normalized_new:
+                    target.last_listing_at = normalized_new[0].get("indexed") or now_iso
 
             target_snapshot = copy.deepcopy(target)
             subs_snapshot = [
@@ -1007,14 +1184,48 @@ class MarketMonitorEngine:
             ]
             await self._persist_state()
 
-        if not normalized_new or not subs_snapshot:
+        if subs_snapshot and normalized_new:
+            await self._dispatch_notifications(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                items=normalized_new,
+                ctx=ctx,
+                source_mode=source_mode,
+            )
+        if subs_snapshot and dropped_seen:
+            await self._dispatch_notifications(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                items=dropped_seen,
+                ctx=ctx,
+                source_mode="price_drop",
+            )
+
+    async def _dispatch_notifications(
+        self,
+        *,
+        target_key: str,
+        target_snapshot: WatchTarget,
+        subs_snapshot: list[ChatSubscription],
+        items: list[dict[str, Any]],
+        ctx: LeagueContext,
+        source_mode: str,
+    ) -> None:
+        """Apply price filters, render PNG card, and send notifications to matched chats."""
+        if not items or not subs_snapshot:
             return
+        league = ctx.league
+        rates = ctx.rates
+        region = ctx.region
+        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
 
         # Apply target-level & global default price filters first.
         global_min_div = self._float_cfg("default_min_price_divine", 0.0)
         target_filtered = [
             item
-            for item in normalized_new
+            for item in items
             if listing_meets_threshold(
                 item,
                 target_snapshot.min_price_amount,
@@ -1084,8 +1295,12 @@ class MarketMonitorEngine:
             card_png: bytes | None = None
             srv_lbl = region_label(region)
             if card_enabled and resolved_font:
-                mode_label = "实时推送" if source_mode == "live" else "自动轮询"
-                subtitle = f"{srv_lbl} · 赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
+                if source_mode == "price_drop":
+                    mode_label = "降价捡漏"
+                    subtitle = f"{srv_lbl} · 赛季：{league}  ·  降价提醒 {len(chat_items)} 件物品"
+                else:
+                    mode_label = "实时推送" if source_mode == "live" else "自动轮询"
+                    subtitle = f"{srv_lbl} · 赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
                 try:
                     card_png = await asyncio.to_thread(
                         render_market_card_png,
