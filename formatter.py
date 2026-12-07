@@ -235,22 +235,27 @@ def format_status_panel(
     has_session: bool,
     session_invalid: bool,
     live_enabled: bool,
+    live_max_accounts: int = 10,
+    live_error: str | None = None,
     poll_interval_seconds: int,
     rate_limit_search: str,
     rate_limit_fetch: str,
     chat_sub: ChatSubscription | None,
     league_error: str | None = None,
 ) -> str:
-    """Render a comprehensive system & subscription status panel."""
+    """Render a comprehensive system & subscription status panel with push diagnostics."""
     enabled_targets = [t for t in targets if t.enabled]
-    live_requested = sum(1 for t in enabled_targets if t.live)
+    live_capacity = min(len(enabled_targets), max(1, live_max_accounts))
 
     if session_invalid:
         session_text = "已失效（已自动降级为免登录轮询）"
     elif has_session:
-        session_text = f"已配置（实时监听 {'开启' if live_enabled else '关闭'}，在线 {len(active_live_keys)}/{live_requested}）"
+        session_text = (
+            f"已配置（实时监听 {'开启' if live_enabled else '关闭'}，"
+            f"在线 {len(active_live_keys)}/{live_capacity}）"
+        )
     else:
-        session_text = "未配置（当前使用免登录轮询模式）"
+        session_text = "未配置（当前使用免登录轮询模式；填写 POESESSID 可自动开启秒级实时监听）"
 
     rate_parts: list[str] = []
     if rates.divine_in_exalted > 0:
@@ -259,9 +264,30 @@ def format_status_panel(
         rate_parts.append(f"1 神圣 ≈ {format_decimal_amount(round(rates.divine_in_chaos, 1))} 混沌")
     rate_text = "｜".join(rate_parts) if rate_parts else "暂未获取"
 
+    # Build instant push diagnostics so users immediately see why notifications might not fire.
+    diag_warnings: list[str] = []
+    if not monitor_enabled:
+        diag_warnings.append("插件总开关 monitor_enabled 未开启")
+    if not enabled_targets:
+        diag_warnings.append("尚未添加任何监控目标（发送 /市集添加）")
+    if chat_sub is None:
+        diag_warnings.append("当前群/私聊尚未订阅（请发送 /市集订阅）")
+    if not league:
+        diag_warnings.append("未能识别当前赛季（请检查网络或配置 proxy_url）")
+    if has_session and session_invalid:
+        diag_warnings.append("POESESSID 已失效，实时推送已暂停（轮询仍可用）")
+
+    if diag_warnings:
+        diag_text = "⚠ " + "；".join(diag_warnings)
+    elif active_live_keys:
+        diag_text = f"🟢 实时监听正常（{len(active_live_keys)} 人 WebSocket 在线，有新上架将秒级推送）"
+    else:
+        diag_text = f"🟢 轮询监控正常（每轮约 {poll_interval_seconds} 秒检查新上架）"
+
     targets_by_key = {t.key: t for t in targets}
     lines = [
         "📊 PoE2 主播市集监控状态",
+        f"推送诊断：{diag_text}",
         f"监控总开关：{'🟢 运行中' if monitor_enabled else '🔴 未启用（请在 AstrBot 插件设置中开启 monitor_enabled）'}",
         f"当前赛季：{league or '识别失败'}",
         f"参考汇率：{rate_text}",
@@ -272,6 +298,8 @@ def format_status_panel(
         f"详情限流状态：{rate_limit_fetch}",
         f"当前对话订阅：{format_subscription_summary(chat_sub, targets_by_key)}",
     ]
+    if live_error:
+        lines.append(f"实时连接提示：{live_error}")
     if league_error:
         lines.append(f"赛季识别告警：{league_error}")
     return "\n".join(lines)

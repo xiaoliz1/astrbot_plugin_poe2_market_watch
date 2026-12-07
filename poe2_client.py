@@ -541,6 +541,8 @@ class Poe2TradeClient:
         league: str,
         query_id: str,
         session_id: str,
+        *,
+        on_connected: Any = None,
     ) -> AsyncIterator[list[str]]:
         """Yield batches of newly listed item IDs from PoE2 Trade2 Live WebSocket."""
         if not session_id:
@@ -563,6 +565,7 @@ class Poe2TradeClient:
                 heartbeat=30.0,
                 **self._proxy_kwargs(),
             ) as ws:
+                connected_notified = False
                 async for msg in ws:
                     if msg.type == aiohttp.WSMsgType.TEXT:
                         try:
@@ -572,6 +575,12 @@ class Poe2TradeClient:
                         if isinstance(payload, dict):
                             if payload.get("auth") is False:
                                 raise SessionAuthError("实时推送认证失败，POESESSID 无效")
+                            if not connected_notified and (
+                                payload.get("auth") is True or "new" in payload
+                            ):
+                                connected_notified = True
+                                if callable(on_connected):
+                                    on_connected()
                             new_ids = payload.get("new")
                             if isinstance(new_ids, list) and new_ids:
                                 yield [str(x) for x in new_ids if x]

@@ -28,7 +28,9 @@ from .models import (
     DEFAULT_GROUP,
     ChatSubscription,
     WatchTarget,
+    clean_account_name,
     normalize_account_key,
+    normalize_fetched_listing,
     parse_bulk_targets,
     parse_target_line,
 )
@@ -46,7 +48,7 @@ KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.2.0",
+    "1.3.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -246,9 +248,11 @@ class Poe2MarketWatchPlugin(Star):
         text: str,
         image_urls: list[str],
         card_png: bytes | None = None,
+        fallback_text: str = "",
     ) -> bool:
         """Send rendered card PNG or text + optional item icons to QQ via AstrBot."""
-        text_components: list[Any] = [Plain(text)] if text else []
+        fallback_plain = fallback_text or text
+        text_components: list[Any] = [Plain(fallback_plain)] if fallback_plain else []
         components: list[Any] = []
         if card_png:
             try:
@@ -370,9 +374,10 @@ class Poe2MarketWatchPlugin(Star):
             "• /市集门槛 <价格如 1d / 50e / 20c / 0> ：快速调整本群最低推送价\n"
             "• /市集退订 [全部 | 分组:分组名 | 账号或别名]\n\n"
             "【查询与状态】\n"
+            "• /商查 <别名或账号#编号> [数量] ：快捷实时查询任意玩家/主播市集上架（发卡片图）\n"
             "• /市集最近 <账号或别名> [数量] ：查看某主播最近上架物品\n"
             "• /市集立即检查 <账号或别名> ：手动拉取一次该账号上架\n"
-            "• /市集状态 ：查看赛季、神圣石汇率、限流状态与本群订阅"
+            "• /市集状态 ：查看推送诊断、赛季、汇率、限流状态与本群订阅"
         )
 
     @filter.command("市集添加")
@@ -412,6 +417,7 @@ class Poe2MarketWatchPlugin(Star):
         if not ok:
             yield event.plain_result("保存失败，请稍后重试。")
             return
+        self._engine.trigger_reconcile()
 
         mode = "⚡实时优先（无 POESESSID 时自动轮询）" if saved_target.live else "🔄免登录轮询"
         threshold = format_threshold_zh(
@@ -473,6 +479,7 @@ class Poe2MarketWatchPlugin(Star):
         if not ok:
             yield event.plain_result("批量保存失败，请稍后重试。")
             return
+        self._engine.trigger_reconcile()
         yield event.plain_result(
             f"✅ 批量导入完成：新增 {added} 人，更新 {updated} 人，当前共监控 {total} 人。\n"
             "新账号将在下一轮错峰轮询中静默建立基线（受 GGG 限流自动保护，不撞封禁）。"
@@ -543,6 +550,7 @@ class Poe2MarketWatchPlugin(Star):
         if not ok:
             yield event.plain_result("保存修改失败，请稍后重试。")
             return
+        self._engine.trigger_reconcile()
         yield event.plain_result(f"✅ 已更新 {display}：{'，'.join(changed_notes)}")
 
     @filter.command("市集删除")
@@ -573,6 +581,7 @@ class Poe2MarketWatchPlugin(Star):
         if not ok:
             yield event.plain_result("删除保存失败，请稍后重试。")
             return
+        self._engine.trigger_reconcile()
         yield event.plain_result(f"🗑 已移除监控目标：{removed_name}")
 
     @filter.command("市集列表")
@@ -677,6 +686,7 @@ class Poe2MarketWatchPlugin(Star):
         if not ok:
             yield event.plain_result("保存订阅失败，请稍后重试。")
             return
+        self._engine.trigger_reconcile()
 
         enabled_hint = (
             ""
@@ -765,6 +775,176 @@ class Poe2MarketWatchPlugin(Star):
             yield event.plain_result("保存退订更改失败，请稍后重试。")
             return
         yield event.plain_result(f"✅ 已更新退订设置。{remaining_msg}")
+
+    @filter.command("商查")
+    async def cmd_quick_lookup(self, event: AstrMessageEvent):
+        """快捷查询指定主播或任意 PoE2 账号的最新市集上架（直接出卡片图）。"""
+        await self._ensure_state_loaded()
+        arg = self._command_argument(event)
+        parts = arg.split()
+        if not parts:
+            async with self._state_lock:
+                names = [
+                    (t.alias or t.account)
+                    for t in sorted(
+                        self._targets.values(),
+                        key=lambda x: (x.group, x.alias or x.account),
+                    )
+                ]
+            sample = "、".join(names[:8]) if names else "锦鲤#2050"
+            yield event.plain_result(
+                "格式：/商查 <别名或账号#编号> [条数，默认5]\n"
+                f"示例：/商查 {sample.split('、')[0]}\n"
+                + (f"已监控快捷别名：{sample}" if names else "也支持直接查询未加入监控的任意 PoE2 账号#编号。")
+            )
+            return
+
+        query = parts[0]
+        limit = 5
+        if len(parts) >= 2:
+            try:
+                limit = max(1, min(10, int(parts[1])))
+            except ValueError:
+                limit = 5
+
+        async with self._state_lock:
+            watched = self._find_target_locked(query)
+            watched_key = watched.key if watched is not None else ""
+
+        try:
+            ctx = await self._engine.refresh_league()
+        except TradeApiError as exc:
+            yield event.plain_result(f"识别当前赛季失败：{exc}")
+            return
+
+        if watched_key:
+            query_id = await self._engine.poll_target(
+                watched_key, ctx=ctx, refresh_recent=True
+            )
+            async with self._state_lock:
+                updated = copy.deepcopy(self._targets.get(watched_key))
+            if updated is None:
+                yield event.plain_result("目标不存在或已被删除。")
+                return
+            if updated.last_error:
+                yield event.plain_result(f"查询 {updated.display_name} 失败：{updated.last_error}")
+                return
+            if not updated.recent_listings:
+                yield event.plain_result(
+                    f"📦 {updated.display_name}（赛季：{ctx.league}）当前市集暂无在售物品。"
+                )
+                return
+            shown_n = min(limit, len(updated.recent_listings))
+            subtitle = f"赛季：{ctx.league}  ·  市集商查（展示 {shown_n}/{len(updated.recent_listings)} 件）"
+            png_bytes, trade_url = await self._render_target_card(
+                updated,
+                updated.recent_listings,
+                limit=limit,
+                mode_badge="市集商查",
+                subtitle=subtitle,
+            )
+            if png_bytes:
+                chain: list[Any] = [self._png_to_image_component(png_bytes)]
+                if trade_url:
+                    chain.append(Plain(f"\n🔗 市集直达：{trade_url}"))
+                yield event.chain_result(chain)
+                return
+            show_mods = bool(self._get_config("show_item_mods", True))
+            yield event.plain_result(
+                format_recent_listings(
+                    updated,
+                    updated.recent_listings,
+                    limit=limit,
+                    show_mods=show_mods,
+                    max_mods=4,
+                )
+            )
+            return
+
+        # Ad-hoc lookup for any arbitrary PoE2 account not yet in watch list!
+        account_name = clean_account_name(query)
+        session_id = self._engine._active_session_id()
+        try:
+            query_id, item_ids, total = await self._client.search_account_listings(
+                ctx.league, account_name, session_id=session_id
+            )
+        except TradeApiError as exc:
+            yield event.plain_result(f"查询 {account_name} 失败：{exc}")
+            return
+
+        if not item_ids:
+            hint = "" if "#" in account_name else "（提示：国际服账号通常需带 #四位数字 编号）"
+            yield event.plain_result(
+                f"📦 {account_name}（赛季：{ctx.league}）当前市集暂无在售物品。{hint}"
+            )
+            return
+
+        try:
+            raw_entries = await self._client.fetch_listings(
+                query_id,
+                item_ids[:limit],
+                session_id=session_id,
+                max_items=limit,
+            )
+        except TradeApiError as exc:
+            yield event.plain_result(f"拉取 {account_name} 物品详情失败：{exc}")
+            return
+
+        temp_target = WatchTarget(
+            account=account_name,
+            alias="",
+            group="临时商查",
+            league_name=ctx.league,
+            last_query_id=query_id,
+        )
+        max_mods = int(self._get_config("max_mods_per_item", 4) or 4)
+        listings = [
+            item
+            for entry in raw_entries
+            if (
+                item := normalize_fetched_listing(
+                    entry,
+                    target=temp_target,
+                    league=ctx.league,
+                    query_id=query_id,
+                    rates=ctx.rates,
+                    max_mods=max_mods,
+                )
+            )
+            is not None
+        ]
+        if not listings:
+            yield event.plain_result(f"📦 {account_name} 未能解析到有效在售物品。")
+            return
+
+        subtitle = f"赛季：{ctx.league}  ·  共在售 {total} 件（展示最新 {len(listings)} 件）"
+        png_bytes, trade_url = await self._render_target_card(
+            temp_target,
+            listings,
+            limit=limit,
+            mode_badge="临时商查",
+            subtitle=subtitle,
+        )
+        if png_bytes:
+            chain = [self._png_to_image_component(png_bytes)]
+            extra = []
+            if trade_url:
+                extra.append(f"🔗 市集直达：{trade_url}")
+            extra.append(f"💡 发送 /市集添加 {account_name} 可加入自动监控")
+            chain.append(Plain("\n" + "\n".join(extra)))
+            yield event.chain_result(chain)
+            return
+
+        show_mods = bool(self._get_config("show_item_mods", True))
+        yield event.plain_result(
+            format_recent_listings(
+                temp_target,
+                listings,
+                limit=limit,
+                show_mods=show_mods,
+                max_mods=max_mods,
+            )
+        )
 
     @filter.command("市集最近")
     async def cmd_recent(self, event: AstrMessageEvent):
@@ -910,6 +1090,10 @@ class Poe2MarketWatchPlugin(Star):
             chat_sub = copy.deepcopy(self._subscriptions.get(umo))
 
         poll_interval = int(self._get_config("poll_interval_seconds", 180) or 180)
+        live_max = int(self._get_config("live_search_max_accounts", 10) or 10)
+        raw_sid = self._engine.sanitize_session_id(
+            str(self._get_config("poe2_session_id", "") or "")
+        )
         yield event.plain_result(
             format_status_panel(
                 monitor_enabled=bool(self._get_config("monitor_enabled", False)),
@@ -917,9 +1101,11 @@ class Poe2MarketWatchPlugin(Star):
                 rates=rates,
                 targets=targets,
                 active_live_keys=self._engine.active_live_keys,
-                has_session=bool(str(self._get_config("poe2_session_id", "") or "").strip()),
+                has_session=bool(raw_sid),
                 session_invalid=self._engine.session_invalid,
                 live_enabled=bool(self._get_config("live_search_enabled", True)),
+                live_max_accounts=live_max,
+                live_error=self._engine.last_live_error,
                 poll_interval_seconds=max(30, min(3600, poll_interval)),
                 rate_limit_search=self._rate_limiter.status_summary("search"),
                 rate_limit_fetch=self._rate_limiter.status_summary("fetch"),

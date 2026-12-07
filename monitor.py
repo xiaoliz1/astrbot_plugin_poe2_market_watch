@@ -31,7 +31,7 @@ from .poe2_client import (
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
 
-SendNoticeCallback = Callable[[str, str, list[str], bytes | None], Awaitable[bool]]
+SendNoticeCallback = Callable[[str, str, list[str], bytes | None, str], Awaitable[bool]]
 PersistStateCallback = Callable[[], Awaitable[bool]]
 ConfigGetter = Callable[[str, Any], Any]
 
@@ -69,6 +69,7 @@ class MarketMonitorEngine:
 
         self.session_invalid = False
         self._invalid_session_fp = ""
+        self.last_live_error: str | None = None
         self.current_league = ""
         self.current_rates = ExchangeRates()
 
@@ -110,8 +111,28 @@ class MarketMonitorEngine:
     def _fingerprint(secret: str) -> str:
         return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def sanitize_session_id(raw: str) -> str:
+        """Normalize POESESSID input even if user pasted ``POESESSID=...`` or ``Cookie: ...``."""
+        value = str(raw or "").strip()
+        if not value:
+            return ""
+        if value.casefold().startswith("cookie:"):
+            value = value.split(":", 1)[1].strip()
+        # Handle full cookie string containing multiple keys
+        for part in value.split(";"):
+            seg = part.strip()
+            if seg.casefold().startswith("poesessid="):
+                value = seg.split("=", 1)[1].strip()
+                break
+        else:
+            value = value.split(";", 1)[0].strip()
+        if any(ch.isspace() or ord(ch) < 32 for ch in value):
+            return ""
+        return value
+
     def _active_session_id(self) -> str:
-        sid = self._str_cfg("poe2_session_id", "")
+        sid = self.sanitize_session_id(self._str_cfg("poe2_session_id", ""))
         if not sid:
             self.session_invalid = False
             self._invalid_session_fp = ""
@@ -123,13 +144,15 @@ class MarketMonitorEngine:
             # Admin updated POESESSID in WebUI -> clear invalid flag.
             self.session_invalid = False
             self._invalid_session_fp = ""
+            self.last_live_error = None
         return sid
 
-    def _mark_session_invalid(self, session_id: str) -> None:
+    def _mark_session_invalid(self, session_id: str, reason: str = "") -> None:
         if not session_id:
             return
         self.session_invalid = True
         self._invalid_session_fp = self._fingerprint(session_id)
+        self.last_live_error = reason or "POESESSID 鉴权失效（HTTP 401/403），已回退轮询"
         LOGGER.warning(
             "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
         )
@@ -243,8 +266,19 @@ class MarketMonitorEngine:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def trigger_reconcile(self) -> None:
+        """Schedule an immediate live-worker reconciliation after target changes."""
+        if self._stopped or not self._bool_cfg("monitor_enabled", False):
+            return
+        if not self.current_league:
+            return
+        try:
+            asyncio.create_task(self._reconcile_live_workers(self.current_league))
+        except RuntimeError:
+            pass
+
     async def _reconcile_live_workers(self, league: str) -> None:
-        """Start/stop WebSocket live-search workers for priority targets."""
+        """Start/stop WebSocket live-search workers for priority and auto-promoted targets."""
         session_id = self._active_session_id()
         live_enabled = self._bool_cfg("live_search_enabled", True)
         if not session_id or not live_enabled:
@@ -253,11 +287,18 @@ class MarketMonitorEngine:
 
         max_live = self._int_cfg("live_search_max_accounts", 10, 1, LIVE_MAX_HARD_CAP)
         async with self._state_lock:
-            desired_targets = [
-                t for t in self.targets.values() if t.enabled and t.live
-            ]
-        desired_targets.sort(key=lambda t: (t.group, t.alias or t.account))
-        desired_keys = {t.key for t in desired_targets[:max_live]}
+            enabled_targets = [t for t in self.targets.values() if t.enabled]
+        # Priority: explicitly marked live=True first, then auto-fill remaining WS slots!
+        explicit_live = sorted(
+            [t for t in enabled_targets if t.live],
+            key=lambda t: (t.group, t.alias or t.account),
+        )
+        auto_live = sorted(
+            [t for t in enabled_targets if not t.live],
+            key=lambda t: (t.group, t.alias or t.account),
+        )
+        desired_targets = (explicit_live + auto_live)[:max_live]
+        desired_keys = {t.key for t in desired_targets}
 
         # Cancel workers no longer desired.
         for key in list(self._live_tasks.keys()):
@@ -283,7 +324,7 @@ class MarketMonitorEngine:
                 break
             async with self._state_lock:
                 target = self.targets.get(target_key)
-                if target is None or not target.enabled or not target.live:
+                if target is None or not target.enabled:
                     break
                 account_name = target.account
 
@@ -301,16 +342,21 @@ class MarketMonitorEngine:
                     backoff = min(backoff * 2.0, 120.0)
                     continue
 
-                self._active_live_keys.add(target_key)
-                backoff = 5.0
-                LOGGER.info(
-                    "已开启实时 WebSocket 监控：%s（赛季：%s）",
-                    account_name,
-                    league,
-                )
+                def _on_ws_connected() -> None:
+                    self._active_live_keys.add(target_key)
+                    self.last_live_error = None
+                    LOGGER.info(
+                        "已建立实时 WebSocket 监控：%s（赛季：%s）",
+                        account_name,
+                        league,
+                    )
 
+                backoff = 5.0
                 async for new_ids in self.client.stream_live_ids(
-                    league=league, query_id=query_id, session_id=session_id
+                    league=league,
+                    query_id=query_id,
+                    session_id=session_id,
+                    on_connected=_on_ws_connected,
                 ):
                     await self._handle_live_ids(
                         target_key, query_id, new_ids, ctx=await self.refresh_league()
@@ -319,16 +365,18 @@ class MarketMonitorEngine:
             except asyncio.CancelledError:
                 self._active_live_keys.discard(target_key)
                 raise
-            except SessionAuthError:
+            except SessionAuthError as exc:
                 self._active_live_keys.discard(target_key)
-                self._mark_session_invalid(session_id)
+                self._mark_session_invalid(session_id, str(exc))
                 break
             except RateLimitHitError as exc:
                 self._active_live_keys.discard(target_key)
+                self.last_live_error = str(exc)
                 LOGGER.warning("实时监听限流（%s）：%s", account_name, exc)
                 await asyncio.sleep(max(30.0, exc.retry_after))
             except Exception as exc:
                 self._active_live_keys.discard(target_key)
+                self.last_live_error = f"{account_name}: {str(exc)[:140]}"
                 LOGGER.warning(
                     "实时监听断开（%s），%.0f秒后重连：%s",
                     account_name,
@@ -792,7 +840,9 @@ class MarketMonitorEngine:
                 )
 
             try:
-                ok = await self._send_notice(sub.umo, send_text, image_urls, card_png)
+                ok = await self._send_notice(
+                    sub.umo, send_text, image_urls, card_png, fallback_text
+                )
                 if ok:
                     delivered_any = True
             except Exception:

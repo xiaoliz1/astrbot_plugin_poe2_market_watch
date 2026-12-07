@@ -531,7 +531,11 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         sent_messages: list[tuple[str, str, list[str], bytes | None]] = []
 
         async def fake_send(
-            umo: str, text: str, images: list[str], card_png: bytes | None = None
+            umo: str,
+            text: str,
+            images: list[str],
+            card_png: bytes | None = None,
+            fallback_text: str = "",
         ) -> bool:
             sent_messages.append((umo, text, images, card_png))
             return True
@@ -612,7 +616,11 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         delivered: list[tuple[str, str, bytes | None]] = []
 
         async def fake_send(
-            umo: str, text: str, _images: list[str], card_png: bytes | None = None
+            umo: str,
+            text: str,
+            _images: list[str],
+            card_png: bytes | None = None,
+            _fallback_text: str = "",
         ) -> bool:
             delivered.append((umo, text, card_png))
             return True
@@ -671,7 +679,11 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         sent: list[str] = []
 
         async def fake_send(
-            umo: str, text: str, _images: list[str], _card_png: bytes | None = None
+            umo: str,
+            text: str,
+            _images: list[str],
+            _card_png: bytes | None = None,
+            _fallback_text: str = "",
         ) -> bool:
             sent.append(text)
             return True
@@ -711,6 +723,51 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
         engine._mark_session_invalid("secret_sess_123")
         self.assertTrue(engine.session_invalid)
         self.assertEqual(engine._active_session_id(), "")
+
+        # Verify POESESSID prefix sanitization
+        self.assertEqual(
+            MarketMonitorEngine.sanitize_session_id("Cookie: POESESSID=abc123; cf_clearance=xyz"),
+            "abc123",
+        )
+        self.assertEqual(
+            MarketMonitorEngine.sanitize_session_id("POESESSID=deadbeef"),
+            "deadbeef",
+        )
+
+    async def test_quick_lookup_command_watched_and_adhoc(self) -> None:
+        ctx = Context()
+        cfg = AstrBotConfig({"monitor_enabled": False, "card_image_enabled": True})
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        fake_client = FakeTradeClient()
+        item = _sample_fetch_entry(
+            "sc_1",
+            account="RandomGuy#4321",
+            name="Headhunter",
+            type_line="Heavy Belt",
+            rarity="Unique",
+            amount=50,
+            currency="divine",
+        )
+        fake_client.fetch_db = {"sc_1": item}
+        fake_client.search_results["randomguy#4321"] = ("q_rand", ["sc_1"])
+        plugin._client = fake_client  # type: ignore[assignment]
+        plugin._engine.client = fake_client  # type: ignore[assignment]
+        try:
+            await plugin._ensure_state_loaded()
+            # Unwatched ad-hoc lookup via /商查
+            results = []
+            async for out in plugin.cmd_quick_lookup(
+                AstrMessageEvent("/商查 RandomGuy#4321")
+            ):
+                results.append(out)
+            self.assertEqual(len(results), 1)
+            chain = results[0].chain
+            self.assertTrue(isinstance(chain[0].source, bytes))
+            self.assertTrue(chain[0].source.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("市集直达", chain[1].text)
+            self.assertIn("/市集添加 RandomGuy#4321", chain[1].text)
+        finally:
+            await plugin.terminate()
 
     async def test_plugin_qq_commands_flow(self) -> None:
         ctx = Context()
