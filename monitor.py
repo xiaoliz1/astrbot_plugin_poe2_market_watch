@@ -269,7 +269,7 @@ class MarketMonitorEngine:
         # Schedule async persistence & private user notification without blocking sync caller
         if matched_user_notifies:
             try:
-                asyncio.create_task(self._persist_state())
+                asyncio.create_task(self._persist_state_safe())
                 if callable(self._on_user_session_invalid):
                     for private_umo, owner_name in matched_user_notifies:
                         asyncio.create_task(
@@ -296,6 +296,77 @@ class MarketMonitorEngine:
                 )
         else:
             LOGGER.warning("会话池中一个 POESESSID 已失效，已自动切换其他有效会话继续运行。")
+
+    async def _persist_state_safe(self) -> None:
+        try:
+            async with self._state_lock:
+                await self._persist_state()
+        except Exception:
+            LOGGER.debug("异步持久化会话状态失败")
+
+    async def search_and_fetch_once(
+        self,
+        ctx: LeagueContext,
+        account_name: str,
+        *,
+        limit: int = 8,
+    ) -> tuple[str, list[dict[str, Any]], int]:
+        """Run a one-shot account search + fetch using the POESESSID pool with failover."""
+        allow_anon = (ctx.region != "cn") and (
+            not self._bool_cfg("require_user_session", True)
+        )
+        max_attempts = max(2, min(5, len(self._valid_session_pool()) + 1))
+        query_id = ""
+        item_ids: list[str] = []
+        total = 0
+        session_id = ""
+
+        for _attempt in range(max_attempts):
+            session_id = self._active_session_id()
+            if not session_id and not allow_anon:
+                raise SessionAuthError(
+                    "尚无可用的 POESESSID，请先私聊机器人发送 /市集会话 <POESESSID> 绑定。",
+                    status_code=401,
+                )
+            try:
+                query_id, item_ids, total = await self.client.search_account_listings(
+                    ctx.league,
+                    account_name,
+                    session_id=session_id,
+                    allow_anonymous_fallback=allow_anon,
+                )
+                break
+            except SessionAuthError as exc:
+                if session_id:
+                    self._mark_session_invalid(session_id, str(exc))
+                    if self._valid_session_pool():
+                        continue
+                raise
+
+        if not item_ids:
+            return query_id, [], total
+
+        raw_entries: list[dict[str, Any]] = []
+        for _attempt in range(max_attempts):
+            try:
+                raw_entries = await self.client.fetch_listings(
+                    query_id,
+                    item_ids[:limit],
+                    session_id=session_id,
+                    max_items=limit,
+                    allow_anonymous_fallback=allow_anon,
+                )
+                break
+            except SessionAuthError as exc:
+                if session_id:
+                    self._mark_session_invalid(session_id, str(exc))
+                    next_sid = self._active_session_id()
+                    if next_sid:
+                        session_id = next_sid
+                        continue
+                raise
+
+        return query_id, raw_entries, total
 
     def start(self) -> None:
         if self._poll_task is None or self._poll_task.done():
@@ -710,20 +781,32 @@ class MarketMonitorEngine:
                 )
                 return query_id
 
-            try:
-                raw_entries = await self.client.fetch_listings(
-                    query_id,
-                    unseen_ids[:MAX_NEW_FETCH_PER_CYCLE],
-                    session_id=session_id,
-                    max_items=MAX_NEW_FETCH_PER_CYCLE,
-                )
-            except SessionAuthError as exc:
-                if session_id:
-                    self._mark_session_invalid(session_id, str(exc))
-                await self._record_target_error(target_key, str(exc))
-                return query_id
-            except TradeApiError as exc:
-                await self._record_target_error(target_key, str(exc))
+            raw_entries: list[dict[str, Any]] = []
+            fetch_ok = False
+            for _attempt in range(max_attempts):
+                try:
+                    raw_entries = await self.client.fetch_listings(
+                        query_id,
+                        unseen_ids[:MAX_NEW_FETCH_PER_CYCLE],
+                        session_id=session_id,
+                        max_items=MAX_NEW_FETCH_PER_CYCLE,
+                        allow_anonymous_fallback=allow_anon,
+                    )
+                    fetch_ok = True
+                    break
+                except SessionAuthError as exc:
+                    if session_id:
+                        self._mark_session_invalid(session_id, str(exc))
+                        next_sid = self._active_session_id()
+                        if next_sid:
+                            session_id = next_sid
+                            continue
+                    await self._record_target_error(target_key, str(exc))
+                    return query_id
+                except TradeApiError as exc:
+                    await self._record_target_error(target_key, str(exc))
+                    return query_id
+            if not fetch_ok:
                 return query_id
 
             await self._commit_and_notify(
@@ -961,7 +1044,7 @@ class MarketMonitorEngine:
             )
             icon_urls_all = [
                 str(item["icon"])
-                for item in target_filtered[:max_details]
+                for item in target_filtered
                 if item.get("icon")
             ]
             download_icons = getattr(self.client, "download_icons", None)

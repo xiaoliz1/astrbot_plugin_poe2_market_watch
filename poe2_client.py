@@ -228,6 +228,7 @@ class Poe2TradeClient:
             async with session.get(
                 POE2_CN_STATS_URL,
                 headers=self._base_headers(),
+                **self._proxy_kwargs(),
             ) as resp:
                 if resp.status != 200:
                     return
@@ -611,6 +612,7 @@ class Poe2TradeClient:
         *,
         session_id: str = "",
         max_items: int = 20,
+        allow_anonymous_fallback: bool = True,
     ) -> list[dict[str, Any]]:
         """Fetch full item & price payloads in chunks of up to 10 IDs."""
         if not item_ids:
@@ -643,7 +645,7 @@ class Poe2TradeClient:
                             data = {}
 
                         if resp.status in {401, 403}:
-                            if region != "cn" and session_id:
+                            if region != "cn" and session_id and allow_anonymous_fallback:
                                 # Retry this chunk anonymously on International.
                                 async with session.get(
                                     url,

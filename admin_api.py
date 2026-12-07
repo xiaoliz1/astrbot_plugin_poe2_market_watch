@@ -225,6 +225,7 @@ class MarketAdminService:
 
         key = normalize_account_key(account)
         async with self.plugin._state_lock:
+            self.plugin._deleted_presets.discard(key)
             existed = self.plugin._targets.get(key)
             if existed is not None:
                 existed.account = account
@@ -266,6 +267,7 @@ class MarketAdminService:
         updated = 0
         async with self.plugin._state_lock:
             for item in parsed:
+                self.plugin._deleted_presets.discard(item.key)
                 existed = self.plugin._targets.get(item.key)
                 if existed is None:
                     self.plugin._targets[item.key] = item
@@ -340,6 +342,7 @@ class MarketAdminService:
                 key = key_raw
             if removed is None:
                 raise AdminApiError("目标不存在", status_code=404)
+            self.plugin._deleted_presets.add(key)
             for sub in self.plugin._subscriptions.values():
                 if key in sub.accounts:
                     sub.accounts = [a for a in sub.accounts if a != key]
@@ -532,15 +535,14 @@ class MarketAdminService:
 
         try:
             ctx = await self.plugin._engine.refresh_league()
-            session_id = self.plugin._engine._active_session_id()
-            query_id, item_ids, total = await self.plugin._client.search_account_listings(
-                ctx.league, account_name, session_id=session_id
+            query_id, raw_entries, total = await self.plugin._engine.search_and_fetch_once(
+                ctx, account_name, limit=limit
             )
         except TradeApiError as exc:
             raise AdminApiError(str(exc), status_code=502) from exc
 
         trade_url = build_trade_search_url(ctx.league, query_id, region=ctx.region)
-        if not item_ids:
+        if not raw_entries and total == 0:
             return {
                 "account": account_name,
                 "is_watched": is_watched,
@@ -550,13 +552,6 @@ class MarketAdminService:
                 "trade_url": trade_url,
                 "listings": [],
             }
-
-        try:
-            raw_entries = await self.plugin._client.fetch_listings(
-                query_id, item_ids[:limit], session_id=session_id, max_items=limit
-            )
-        except TradeApiError as exc:
-            raise AdminApiError(str(exc), status_code=502) from exc
 
         temp_target = WatchTarget(account=account_name, group="商查")
         max_mods = int(self.plugin._get_config("max_mods_per_item", 4) or 4)

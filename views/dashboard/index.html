@@ -316,7 +316,7 @@
   <!-- Tab 1: Feed -->
   <div class="tab-pane active" id="pane-feed">
     <div class="toolbar">
-      <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:200px" oninput="loadFeed()">
+      <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:200px" oninput="debouncedLoadFeed()">
       <select id="feedGroup" onchange="loadFeed()"><option value="">全部分组</option></select>
       <select id="feedAccount" onchange="loadFeed()"><option value="">全部主播</option></select>
       <select id="feedRarity" onchange="loadFeed()">
@@ -341,7 +341,7 @@
         <option value="price_desc">💰 价格：从高到低</option>
         <option value="price_asc">💰 价格：从低到高</option>
       </select>
-      <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="loadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
+      <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
       <button class="btn" onclick="loadFeed()">刷新列表</button>
     </div>
     <div class="sort-bar">
@@ -888,14 +888,20 @@ function renderTargets() {
         <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(t.last_checked_at))}</td>
         <td>
           <div class="actions">
-            <button class="btn sm" onclick="checkTargetNow('${esc(t.key)}', this)">立即拉取</button>
-            <button class="btn sm" onclick="openTargetModal('${esc(t.key)}')">编辑</button>
-            <button class="btn sm" onclick="toggleTargetEnabled('${esc(t.key)}', ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
-            <button class="btn sm danger" onclick="deleteTarget('${esc(t.key)}')">删除</button>
+            <button class="btn sm" data-key="${esc(t.key)}" onclick="checkTargetNow(this.dataset.key, this)">立即拉取</button>
+            <button class="btn sm" data-key="${esc(t.key)}" onclick="openTargetModal(this.dataset.key)">编辑</button>
+            <button class="btn sm" data-key="${esc(t.key)}" onclick="toggleTargetEnabled(this.dataset.key, ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
+            <button class="btn sm danger" data-key="${esc(t.key)}" onclick="deleteTarget(this.dataset.key)">删除</button>
           </div>
         </td>
       </tr>`;
   }).join('');
+}
+
+let _feedDebounceTimer = null;
+function debouncedLoadFeed() {
+  clearTimeout(_feedDebounceTimer);
+  _feedDebounceTimer = setTimeout(() => loadFeed(), 250);
 }
 
 function syncFeedControls() {
@@ -1107,7 +1113,7 @@ async function doLookup() {
     const res = await apiPost('lookup', {query: q, limit});
     const addBtn = res.is_watched
       ? '<span class="pill green">已在监控名单</span>'
-      : `<button class="btn primary sm" onclick="quickWatch('${esc(res.account)}')">+ 一键加入监控</button>`;
+      : `<button class="btn primary sm" data-account="${esc(res.account)}" onclick="quickWatch(this.dataset.account)">+ 一键加入监控</button>`;
     const link = res.trade_url ? `<a href="${esc(res.trade_url)}" target="_blank">打开市集 ↗</a>` : '';
     document.getElementById('lookupHeader').innerHTML =
       `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -1156,9 +1162,9 @@ async function loadSubscriptions() {
         <td>${esc(thresh)}</td>
         <td>
           <div class="actions">
-            <button class="btn sm" onclick="openSubModal('${esc(s.umo)}')">编辑</button>
-            <button class="btn sm" onclick="testSub('${esc(s.umo)}', this)">测试推送</button>
-            <button class="btn sm danger" onclick="deleteSub('${esc(s.umo)}')">退订</button>
+            <button class="btn sm" data-umo="${esc(s.umo)}" onclick="openSubModal(this.dataset.umo)">编辑</button>
+            <button class="btn sm" data-umo="${esc(s.umo)}" onclick="testSub(this.dataset.umo, this)">测试推送</button>
+            <button class="btn sm danger" data-umo="${esc(s.umo)}" onclick="deleteSub(this.dataset.umo)">退订</button>
           </div>
         </td>
       </tr>`;
@@ -1257,7 +1263,8 @@ async function refreshAll() {
 }
 
 setInterval(() => {
-  if (document.getElementById('autoRefresh').checked && !document.getElementById('loginModal').classList.contains('show')) {
+  const anyModalOpen = !!document.querySelector('.modal-bg.show');
+  if (document.getElementById('autoRefresh').checked && !anyModalOpen) {
     refreshAll();
   }
 }, 15000);

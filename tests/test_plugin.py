@@ -902,7 +902,13 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_quick_lookup_command_watched_and_adhoc(self) -> None:
         ctx = Context()
-        cfg = AstrBotConfig({"monitor_enabled": False, "card_image_enabled": True})
+        cfg = AstrBotConfig(
+            {
+                "monitor_enabled": False,
+                "card_image_enabled": True,
+                "poe2_session_id": "lookup_test_sid",
+            }
+        )
         plugin = Poe2MarketWatchPlugin(ctx, cfg)
         fake_client = FakeTradeClient()
         item = _sample_fetch_entry(
@@ -1359,6 +1365,21 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             del_res = await run_cmd(plugin.cmd_remove_target(AstrMessageEvent("/市集删除 猫哥")))
             self.assertIn("已移除", del_res)
             self.assertNotIn("ruetoo#5678", plugin._targets)
+
+            # Remove preset target -> must NOT respawn when /市集列表 runs!
+            del_preset = await run_cmd(plugin.cmd_remove_target(AstrMessageEvent("/市集删除 Ziz")))
+            self.assertIn("已移除", del_preset)
+            self.assertNotIn("zizaran#1111", plugin._targets)
+            lst_after_del = await run_cmd(plugin.cmd_list_targets(AstrMessageEvent("/市集列表")))
+            self.assertNotIn("Zizaran#1111", lst_after_del)
+            self.assertNotIn("zizaran#1111", plugin._targets)
+
+            # Explicitly re-adding deleted preset clears deleted_presets and restores it
+            readd = await run_cmd(
+                plugin.cmd_add_target(AstrMessageEvent("/市集添加 Zizaran#1111 Ziz 国际主播 1d"))
+            )
+            self.assertIn("已添加", readd)
+            self.assertIn("zizaran#1111", plugin._targets)
 
             # Unsubscribe
             unsub_res = await run_cmd(plugin.cmd_unsubscribe(AstrMessageEvent("/市集退订")))

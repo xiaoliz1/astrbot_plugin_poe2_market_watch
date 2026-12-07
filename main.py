@@ -53,13 +53,14 @@ KV_TARGETS_KEY = "market_watch_targets"
 KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
 KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
 KV_USER_SESSIONS_KEY = "market_watch_user_sessions"
+KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
 
 
 @register(
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.7.1",
+    "1.7.2",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -72,6 +73,7 @@ class Poe2MarketWatchPlugin(Star):
         self._targets: dict[str, WatchTarget] = {}
         self._subscriptions: dict[str, ChatSubscription] = {}
         self._user_sessions: dict[str, dict[str, Any]] = {}
+        self._deleted_presets: set[str] = set()
 
         self._rate_limiter = TradeRateLimiter()
         self._client = Poe2TradeClient(
@@ -164,6 +166,14 @@ class Poe2MarketWatchPlugin(Star):
                                     "updated_at": str(row.get("updated_at", "") or ""),
                                 }
 
+                saved_deleted = await self.get_kv_data(KV_DELETED_PRESETS_KEY, [])
+                if isinstance(saved_deleted, list):
+                    self._deleted_presets = {
+                        str(k).strip().casefold()
+                        for k in saved_deleted
+                        if str(k).strip()
+                    }
+
                 changed = self._merge_preset_targets_locked()
                 if changed:
                     await self._save_state_locked()
@@ -180,6 +190,8 @@ class Poe2MarketWatchPlugin(Star):
         parsed = parse_bulk_targets(preset_text, from_preset=True)
         changed = False
         for item in parsed:
+            if item.key in self._deleted_presets:
+                continue
             existing = self._targets.get(item.key)
             if existing is None:
                 self._targets[item.key] = item
@@ -207,6 +219,9 @@ class Poe2MarketWatchPlugin(Star):
             await self.put_kv_data(KV_TARGETS_KEY, targets_payload)
             await self.put_kv_data(KV_SUBSCRIPTIONS_KEY, subs_payload)
             await self.put_kv_data(KV_USER_SESSIONS_KEY, self._user_sessions)
+            await self.put_kv_data(
+                KV_DELETED_PRESETS_KEY, sorted(self._deleted_presets)
+            )
         except Exception:
             LOGGER.exception("保存 PoE2 市集监控持久化数据失败")
             return False
@@ -530,6 +545,7 @@ class Poe2MarketWatchPlugin(Star):
             return
 
         async with self._state_lock:
+            self._deleted_presets.discard(target.key)
             existed = self._targets.get(target.key)
             if existed is not None:
                 existed.alias = target.alias or existed.alias
@@ -590,6 +606,7 @@ class Poe2MarketWatchPlugin(Star):
         updated = 0
         async with self._state_lock:
             for item in parsed:
+                self._deleted_presets.discard(item.key)
                 existed = self._targets.get(item.key)
                 if existed is None:
                     self._targets[item.key] = item
@@ -706,6 +723,7 @@ class Poe2MarketWatchPlugin(Star):
             removed_name = target.display_name
             removed_key = target.key
             self._targets.pop(removed_key, None)
+            self._deleted_presets.add(removed_key)
             for sub in self._subscriptions.values():
                 if removed_key in sub.accounts:
                     sub.accounts = [a for a in sub.accounts if a != removed_key]
@@ -1105,31 +1123,19 @@ class Poe2MarketWatchPlugin(Star):
 
         # Ad-hoc lookup for any arbitrary PoE2 account not yet in watch list!
         account_name = clean_account_name(query)
-        session_id = self._engine._active_session_id()
         try:
-            query_id, item_ids, total = await self._client.search_account_listings(
-                ctx.league, account_name, session_id=session_id
+            query_id, raw_entries, total = await self._engine.search_and_fetch_once(
+                ctx, account_name, limit=limit
             )
         except TradeApiError as exc:
             yield event.plain_result(f"查询 {account_name} 失败：{exc}")
             return
 
-        if not item_ids:
+        if not raw_entries and total == 0:
             hint = "" if "#" in account_name else "（提示：国际服账号通常需带 #四位数字 编号）"
             yield event.plain_result(
                 f"📦 {account_name}（赛季：{ctx.league}）当前市集暂无在售物品。{hint}"
             )
-            return
-
-        try:
-            raw_entries = await self._client.fetch_listings(
-                query_id,
-                item_ids[:limit],
-                session_id=session_id,
-                max_items=limit,
-            )
-        except TradeApiError as exc:
-            yield event.plain_result(f"拉取 {account_name} 物品详情失败：{exc}")
             return
 
         temp_target = WatchTarget(
@@ -1218,6 +1224,8 @@ class Poe2MarketWatchPlugin(Star):
             league = str(
                 snapshot.recent_listings[0].get("league") or snapshot.league_name or ""
             )
+            if ":" in league and league.split(":", 1)[0] in {"cn", "international"}:
+                league = league.split(":", 1)[1]
             shown_n = min(limit, len(snapshot.recent_listings))
             subtitle = (
                 f"赛季：{league}  ·  最近上架（展示 {shown_n}/{len(snapshot.recent_listings)} 件）"
