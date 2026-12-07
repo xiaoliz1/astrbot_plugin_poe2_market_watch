@@ -88,16 +88,21 @@ def _install_optional_stubs() -> None:
                 message: str,
                 umo: str = "qq:GroupMessage:10001",
                 is_admin: bool = True,
+                is_private: bool = False,
             ) -> None:
                 self._message = message
                 self.unified_msg_origin = umo
                 self._is_admin = is_admin
+                self._is_private = is_private
 
             def get_message_str(self) -> str:
                 return self._message
 
             def is_admin(self) -> bool:
                 return self._is_admin
+
+            def is_private_chat(self) -> bool:
+                return self._is_private
 
             def plain_result(self, text: str) -> str:
                 return text
@@ -189,6 +194,8 @@ from astrbot_plugin_poe2_market_watch.monitor import MarketMonitorEngine  # noqa
 from astrbot_plugin_poe2_market_watch.poe2_client import (  # noqa: E402
     LeagueContext,
     SessionAuthError,
+    build_account_search_payload,
+    build_trade_search_url,
 )
 from astrbot_plugin_poe2_market_watch.rate_limiter import (  # noqa: E402
     TradeRateLimiter,
@@ -452,18 +459,29 @@ class FakeTradeClient:
         self.raise_ws_auth = False
         self.last_league_error: str | None = None
 
-    def update_network_config(self, user_agent: str, proxy_url: str) -> None:
-        pass
+    def update_network_config(
+        self, user_agent: str, proxy_url: str, region: str | None = None
+    ) -> None:
+        self.region = region or getattr(self, "region", "international")
 
     async def close(self) -> None:
         pass
 
     async def resolve_league_context(
-        self, league_override: str = "", force_refresh: bool = False
+        self,
+        league_override: str = "",
+        force_refresh: bool = False,
+        cn_divine_exalted_rate: float = 0.0,
     ) -> LeagueContext:
+        region = getattr(self, "region", "international")
+        default_league = "周年庆巅峰挑战" if region == "cn" else "Forbidden Rites"
         return LeagueContext(
-            league=league_override or "Forbidden Rites",
-            rates=ExchangeRates(divine_in_exalted=400.0, divine_in_chaos=10.0),
+            league=league_override or default_league,
+            rates=ExchangeRates(
+                divine_in_exalted=cn_divine_exalted_rate if region == "cn" else 400.0,
+                divine_in_chaos=0.0 if region == "cn" else 10.0,
+            ),
+            region=region,
         )
 
     async def search_account_listings(
@@ -766,6 +784,80 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(chain[0].source.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertIn("市集直达", chain[1].text)
             self.assertIn("/市集添加 RandomGuy#4321", chain[1].text)
+        finally:
+            await plugin.terminate()
+
+    async def test_cn_server_payload_native_chinese_and_session_command(self) -> None:
+        # 1. Verify CN payload uses "securable" and CN trade URL points to poe.game.qq.com
+        cn_payload = build_account_search_payload("测试大佬#1234", region="cn")
+        self.assertEqual(cn_payload["query"]["status"]["option"], "securable")
+        intl_payload = build_account_search_payload("Fubgun#1234", region="international")
+        self.assertEqual(intl_payload["query"]["status"]["option"], "any")
+
+        cn_url = build_trade_search_url("周年庆巅峰挑战", "abc123", region="cn")
+        self.assertTrue(cn_url.startswith("https://poe.game.qq.com/trade2/search/poe2/"))
+
+        # 2. Verify native CN Chinese item & mod payloads stay pristine
+        cn_unique = localize_item_display_name(
+            {"name": "猎首", "typeLine": "重革腰带", "baseType": "重革腰带", "rarity": "传奇"}
+        )
+        self.assertEqual(cn_unique, "猎首 · 重革腰带")
+        cn_magic = localize_item_display_name(
+            {"name": "", "typeLine": "狂暴的 圣礼束衣", "baseType": "圣礼束衣", "rarity": "魔法"}
+        )
+        self.assertEqual(cn_magic, "圣礼束衣")
+        cn_mods = extract_item_mods(
+            {
+                "explicitMods": [
+                    {"description": "+180 生命上限", "mods": [{"tier": "P1"}]},
+                    {"description": "冰霜抗性 +42%", "mods": [{"tier": "S1"}]},
+                ]
+            },
+            max_mods=4,
+        )
+        self.assertEqual(cn_mods, ["[P1] +180 生命上限", "[S1] 冰霜抗性 +42%"])
+
+        # 3. Verify /市集会话 rejects group chats and works in private chat
+        ctx = Context()
+        cfg = AstrBotConfig({"monitor_enabled": False, "server_region": "cn"})
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        try:
+            await plugin._ensure_state_loaded()
+            grp_out = [
+                x
+                async for x in plugin.cmd_set_session(
+                    AstrMessageEvent("/市集会话 my_secret_cookie", is_private=False)
+                )
+            ]
+            self.assertIn("仅限私聊", grp_out[0])
+            self.assertEqual(plugin._engine.runtime_session_id, "")
+
+            priv_out = [
+                x
+                async for x in plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 POESESSID=cn_cookie_999",
+                        umo="qq:FriendMessage:888",
+                        is_private=True,
+                    )
+                )
+            ]
+            self.assertIn("已保存国服 POESESSID", priv_out[0])
+            self.assertEqual(plugin._engine.runtime_session_id, "cn_cookie_999")
+            self.assertEqual(plugin._engine._active_session_id(), "cn_cookie_999")
+
+            clr_out = [
+                x
+                async for x in plugin.cmd_set_session(
+                    AstrMessageEvent(
+                        "/市集会话 清除",
+                        umo="qq:FriendMessage:888",
+                        is_private=True,
+                    )
+                )
+            ]
+            self.assertIn("已清除", clr_out[0])
+            self.assertEqual(plugin._engine.runtime_session_id, "")
         finally:
             await plugin.terminate()
 

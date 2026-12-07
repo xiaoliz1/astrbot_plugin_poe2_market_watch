@@ -17,18 +17,41 @@ from .rate_limiter import TradeRateLimiter
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.client")
 
-POE2_TRADE_BASE = "https://www.pathofexile.com"
-POE2_SEARCH_URL = f"{POE2_TRADE_BASE}/api/trade2/search/poe2/{{league}}"
-POE2_FETCH_URL = f"{POE2_TRADE_BASE}/api/trade2/fetch/{{ids}}?query={{query}}"
-POE2_LEAGUES_URL = f"{POE2_TRADE_BASE}/api/trade2/data/leagues"
-POE2_LIVE_WS_URL = "wss://www.pathofexile.com/api/trade2/live/poe2/{league}/{query}"
+POE2_INTL_BASE = "https://www.pathofexile.com"
+POE2_CN_BASE = "https://poe.game.qq.com"
+POE2_TRADE_BASE = POE2_INTL_BASE  # backward-compat alias
 POE2SCOUT_LEAGUES_URL = "https://api.poe2scout.com/poe2/Leagues"
-POE2_CN_STATS_URL = "https://poe.game.qq.com/api/trade2/data/stats"
+POE2_CN_STATS_URL = f"{POE2_CN_BASE}/api/trade2/data/stats"
 
 FETCH_BATCH_SIZE = 10
 LEAGUE_CACHE_TTL = 600.0
 CN_STATS_CACHE_TTL = 86400.0
 SCOUT_MAX_BYTES = 2_000_000
+
+
+def normalize_region(raw: Any) -> str:
+    """Normalize server region setting to ``"cn"`` or ``"international"``."""
+    val = str(raw or "").strip().casefold()
+    if val in {"cn", "qq", "tencent", "china", "国服", "腾讯", "腾讯服"}:
+        return "cn"
+    return "international"
+
+
+def region_label(region: str) -> str:
+    """Return Simplified Chinese display name for the server region."""
+    return "国服" if normalize_region(region) == "cn" else "国际服"
+
+
+def server_http_base(region: str) -> str:
+    return POE2_CN_BASE if normalize_region(region) == "cn" else POE2_INTL_BASE
+
+
+def server_ws_base(region: str) -> str:
+    return (
+        "wss://poe.game.qq.com"
+        if normalize_region(region) == "cn"
+        else "wss://www.pathofexile.com"
+    )
 
 
 class TradeApiError(RuntimeError):
@@ -57,25 +80,40 @@ class LeagueContext:
 
     league: str
     rates: ExchangeRates
+    region: str = "international"
     source: str = "poe2scout"
     updated_at: float = 0.0
 
+    @property
+    def scoped_league_key(self) -> str:
+        return f"{normalize_region(self.region)}:{self.league}"
 
-def build_trade_search_url(league: str, query_id: str) -> str:
-    """Return a clickable PoE2 official Trade2 search URL."""
+
+def build_trade_search_url(
+    league: str, query_id: str, region: str = "international"
+) -> str:
+    """Return a clickable PoE2 official Trade2 search URL for international or CN."""
     if not league or not query_id:
         return ""
+    base = server_http_base(region)
     return (
-        f"{POE2_TRADE_BASE}/trade2/search/poe2/"
+        f"{base}/trade2/search/poe2/"
         f"{quote(league, safe='')}/{quote(query_id, safe='')}"
     )
 
 
-def build_account_search_payload(account_name: str) -> dict[str, Any]:
-    """Construct the PoE2 Trade2 POST payload for a seller account, newest first."""
+def build_account_search_payload(
+    account_name: str, region: str = "international"
+) -> dict[str, Any]:
+    """Construct the PoE2 Trade2 POST payload for a seller account, newest first.
+
+    Tencent CN PoE2 trade only accepts ``status.option = "securable"`` (立即购买),
+    whereas International accepts ``"any"``.
+    """
+    status_opt = "securable" if normalize_region(region) == "cn" else "any"
     return {
         "query": {
-            "status": {"option": "any"},
+            "status": {"option": status_opt},
             "filters": {
                 "trade_filters": {
                     "disabled": False,
@@ -107,12 +145,14 @@ class Poe2TradeClient:
     def __init__(
         self,
         rate_limiter: TradeRateLimiter,
-        user_agent: str = "AstrBotPoE2MarketWatch/1.0.0",
+        user_agent: str = "AstrBotPoE2MarketWatch/1.4.0",
         proxy_url: str = "",
+        region: str = "international",
     ) -> None:
         self.rate_limiter = rate_limiter
-        self._user_agent = user_agent.strip() or "AstrBotPoE2MarketWatch/1.0.0"
+        self._user_agent = user_agent.strip() or "AstrBotPoE2MarketWatch/1.4.0"
         self._proxy_url = proxy_url.strip()
+        self._region = normalize_region(region)
         self._session: aiohttp.ClientSession | None = None
         self._league_lock = asyncio.Lock()
         self._league_cache: LeagueContext | None = None
@@ -121,9 +161,25 @@ class Poe2TradeClient:
         self._icon_cache: dict[str, bytes] = {}
         self.last_league_error: str | None = None
 
-    def update_network_config(self, user_agent: str, proxy_url: str) -> None:
-        self._user_agent = user_agent.strip() or "AstrBotPoE2MarketWatch/1.0.0"
+    @property
+    def region(self) -> str:
+        return self._region
+
+    def update_network_config(
+        self,
+        user_agent: str,
+        proxy_url: str,
+        region: str | None = None,
+    ) -> None:
+        self._user_agent = user_agent.strip() or "AstrBotPoE2MarketWatch/1.4.0"
         self._proxy_url = proxy_url.strip()
+        if region is not None:
+            new_region = normalize_region(region)
+            if new_region != self._region:
+                self._region = new_region
+                self._league_cache = None
+                self._league_cache_expires = 0.0
+                self.last_league_error = None
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -136,12 +192,16 @@ class Poe2TradeClient:
             await self._session.close()
         self._session = None
 
-    def _base_headers(self, session_id: str = "") -> dict[str, str]:
+    def _base_headers(self, session_id: str = "", *, referer: str = "") -> dict[str, str]:
+        base = server_http_base(self._region)
         headers = {
             "Accept": "application/json",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "User-Agent": self._user_agent,
+            "Origin": base,
         }
+        if referer:
+            headers["Referer"] = referer
         if session_id:
             headers["Cookie"] = f"POESESSID={session_id}"
         return headers
@@ -237,17 +297,24 @@ class Poe2TradeClient:
         return result
 
     async def resolve_league_context(
-        self, league_override: str = "", force_refresh: bool = False
+        self,
+        league_override: str = "",
+        force_refresh: bool = False,
+        cn_divine_exalted_rate: float = 0.0,
     ) -> LeagueContext:
-        """Resolve active PoE2 league name and Divine/Exalted/Chaos rates."""
+        """Resolve active PoE2 league name and currency rates for current region."""
         now = time.monotonic()
         override = league_override.strip()
+        region = self._region
         if (
             not force_refresh
             and self._league_cache is not None
+            and self._league_cache.region == region
             and now < self._league_cache_expires
             and (not override or self._league_cache.league == override)
         ):
+            if region == "cn" and cn_divine_exalted_rate > 0:
+                self._league_cache.rates.divine_in_exalted = cn_divine_exalted_rate
             return self._league_cache
 
         async with self._league_lock:
@@ -255,133 +322,180 @@ class Poe2TradeClient:
             if (
                 not force_refresh
                 and self._league_cache is not None
+                and self._league_cache.region == region
                 and now < self._league_cache_expires
                 and (not override or self._league_cache.league == override)
             ):
+                if region == "cn" and cn_divine_exalted_rate > 0:
+                    self._league_cache.rates.divine_in_exalted = cn_divine_exalted_rate
                 return self._league_cache
 
             session = await self._ensure_session()
             league_name = override
-            rates = ExchangeRates()
-            source = "override" if override else "poe2scout"
-
-            # 1. Try Poe2Scout first for both current league and exchange rates.
+            rates = ExchangeRates(
+                divine_in_exalted=max(0.0, float(cn_divine_exalted_rate or 0.0))
+                if region == "cn"
+                else 0.0
+            )
+            source = "override" if override else ("qq_official" if region == "cn" else "poe2scout")
             scout_err: str | None = None
-            try:
-                async with session.get(
-                    POE2SCOUT_LEAGUES_URL,
-                    headers=self._base_headers(),
-                    **self._proxy_kwargs(),
-                ) as resp:
-                    if resp.status != 200:
-                        raise RuntimeError(f"Poe2Scout HTTP {resp.status}")
-                    raw = await resp.content.read(SCOUT_MAX_BYTES + 1)
-                    if len(raw) > SCOUT_MAX_BYTES:
-                        raise ValueError("Poe2Scout 响应体积超过限制")
-                    payload = json.loads(raw.decode("utf-8"))
-                if not isinstance(payload, list):
-                    raise ValueError("Poe2Scout 赛季数据结构无效")
 
-                matched = None
-                if override:
-                    matched = next(
-                        (
-                            item
-                            for item in payload
-                            if isinstance(item, dict)
-                            and str(item.get("Value", "")).casefold()
-                            == override.casefold()
-                        ),
-                        None,
-                    )
-                if matched is None:
-                    matched = next(
-                        (
-                            item
-                            for item in payload
-                            if isinstance(item, dict) and item.get("IsCurrent") is True
-                        ),
-                        None,
-                    )
-                if matched is not None:
-                    if not league_name:
-                        val = str(matched.get("Value", "") or "").strip()
-                        if val:
-                            league_name = val
-                            source = "poe2scout"
+            if region == "cn":
+                if not league_name:
+                    leagues_url = f"{POE2_CN_BASE}/api/trade2/data/leagues"
                     try:
-                        div_ex = float(matched.get("DivinePrice") or 0.0)
-                        if div_ex > 0:
-                            rates.divine_in_exalted = div_ex
-                    except (TypeError, ValueError):
-                        pass
-                    try:
-                        div_ch = float(matched.get("ChaosDivinePrice") or 0.0)
-                        if div_ch > 0:
-                            rates.divine_in_chaos = div_ch
-                    except (TypeError, ValueError):
-                        pass
-                else:
-                    scout_err = "Poe2Scout 未标记当前赛季"
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                scout_err = str(exc).replace("\n", " ")[:200]
-                LOGGER.warning("读取 Poe2Scout 赛季/汇率失败：%s", scout_err)
-
-            # 2. Fallback to GGG official trade2 leagues endpoint if league still unknown.
-            if not league_name:
+                        async with session.get(
+                            leagues_url,
+                            headers=self._base_headers(),
+                            **self._proxy_kwargs(),
+                        ) as resp:
+                            if resp.status != 200:
+                                raise RuntimeError(f"国服赛季接口 HTTP {resp.status}")
+                            payload = await resp.json(content_type=None)
+                        rows = payload.get("result") if isinstance(payload, dict) else None
+                        if isinstance(rows, list):
+                            poe2_leagues = [
+                                str(row.get("id", "")).strip()
+                                for row in rows
+                                if isinstance(row, dict)
+                                and str(row.get("realm", "")).lower() == "poe2"
+                                and str(row.get("id", "")).strip()
+                            ]
+                            preferred = next(
+                                (
+                                    name
+                                    for name in poe2_leagues
+                                    if "专家" not in name and name != "永久"
+                                ),
+                                poe2_leagues[0] if poe2_leagues else "",
+                            )
+                            if preferred:
+                                league_name = preferred
+                                source = "qq_official"
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        scout_err = str(exc).replace("\n", " ")[:200]
+                        LOGGER.warning("读取国服赛季列表失败：%s", scout_err)
+            else:
+                # International: 1. Try Poe2Scout first for both current league and exchange rates.
                 try:
                     async with session.get(
-                        POE2_LEAGUES_URL,
+                        POE2SCOUT_LEAGUES_URL,
                         headers=self._base_headers(),
                         **self._proxy_kwargs(),
                     ) as resp:
                         if resp.status != 200:
-                            raise RuntimeError(f"GGG Leagues HTTP {resp.status}")
-                        payload = await resp.json(content_type=None)
-                    rows = payload.get("result") if isinstance(payload, dict) else None
-                    if isinstance(rows, list):
-                        poe2_leagues = [
-                            str(row.get("id", "")).strip()
-                            for row in rows
-                            if isinstance(row, dict)
-                            and str(row.get("realm", "")).lower() == "poe2"
-                            and str(row.get("id", "")).strip()
-                        ]
-                        preferred = next(
+                            raise RuntimeError(f"Poe2Scout HTTP {resp.status}")
+                        raw = await resp.content.read(SCOUT_MAX_BYTES + 1)
+                        if len(raw) > SCOUT_MAX_BYTES:
+                            raise ValueError("Poe2Scout 响应体积超过限制")
+                        payload = json.loads(raw.decode("utf-8"))
+                    if not isinstance(payload, list):
+                        raise ValueError("Poe2Scout 赛季数据结构无效")
+
+                    matched = None
+                    if override:
+                        matched = next(
                             (
-                                name
-                                for name in poe2_leagues
-                                if not name.startswith("HC ")
-                                and name not in {"Standard", "Hardcore"}
+                                item
+                                for item in payload
+                                if isinstance(item, dict)
+                                and str(item.get("Value", "")).casefold()
+                                == override.casefold()
                             ),
-                            poe2_leagues[0] if poe2_leagues else "",
+                            None,
                         )
-                        if preferred:
-                            league_name = preferred
-                            source = "ggg_official"
+                    if matched is None:
+                        matched = next(
+                            (
+                                item
+                                for item in payload
+                                if isinstance(item, dict) and item.get("IsCurrent") is True
+                            ),
+                            None,
+                        )
+                    if matched is not None:
+                        if not league_name:
+                            val = str(matched.get("Value", "") or "").strip()
+                            if val:
+                                league_name = val
+                                source = "poe2scout"
+                        try:
+                            div_ex = float(matched.get("DivinePrice") or 0.0)
+                            if div_ex > 0:
+                                rates.divine_in_exalted = div_ex
+                        except (TypeError, ValueError):
+                            pass
+                        try:
+                            div_ch = float(matched.get("ChaosDivinePrice") or 0.0)
+                            if div_ch > 0:
+                                rates.divine_in_chaos = div_ch
+                        except (TypeError, ValueError):
+                            pass
+                    else:
+                        scout_err = "Poe2Scout 未标记当前赛季"
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    err = str(exc).replace("\n", " ")[:200]
-                    LOGGER.warning("读取官网赛季列表失败：%s", err)
-                    scout_err = f"{scout_err or ''}; 官网回退失败: {err}".strip("; ")
+                    scout_err = str(exc).replace("\n", " ")[:200]
+                    LOGGER.warning("读取 Poe2Scout 赛季/汇率失败：%s", scout_err)
+
+                # 2. Fallback to GGG official trade2 leagues endpoint if league still unknown.
+                if not league_name:
+                    leagues_url = f"{POE2_INTL_BASE}/api/trade2/data/leagues"
+                    try:
+                        async with session.get(
+                            leagues_url,
+                            headers=self._base_headers(),
+                            **self._proxy_kwargs(),
+                        ) as resp:
+                            if resp.status != 200:
+                                raise RuntimeError(f"GGG Leagues HTTP {resp.status}")
+                            payload = await resp.json(content_type=None)
+                        rows = payload.get("result") if isinstance(payload, dict) else None
+                        if isinstance(rows, list):
+                            poe2_leagues = [
+                                str(row.get("id", "")).strip()
+                                for row in rows
+                                if isinstance(row, dict)
+                                and str(row.get("realm", "")).lower() == "poe2"
+                                and str(row.get("id", "")).strip()
+                            ]
+                            preferred = next(
+                                (
+                                    name
+                                    for name in poe2_leagues
+                                    if not name.startswith("HC ")
+                                    and name not in {"Standard", "Hardcore"}
+                                ),
+                                poe2_leagues[0] if poe2_leagues else "",
+                            )
+                            if preferred:
+                                league_name = preferred
+                                source = "ggg_official"
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        err = str(exc).replace("\n", " ")[:200]
+                        LOGGER.warning("读取官网赛季列表失败：%s", err)
+                        scout_err = f"{scout_err or ''}; 官网回退失败: {err}".strip("; ")
 
             if league_name:
                 self.last_league_error = None
                 self._league_cache = LeagueContext(
                     league=league_name,
                     rates=rates,
+                    region=region,
                     source=source,
                     updated_at=now,
                 )
                 self._league_cache_expires = now + LEAGUE_CACHE_TTL
                 return self._league_cache
 
-            self.last_league_error = scout_err or "无法识别当前 PoE2 赛季"
+            self.last_league_error = scout_err or f"无法识别当前{region_label(region)} PoE2 赛季"
             self._league_cache_expires = now + 60.0
-            if self._league_cache is not None:
+            if self._league_cache is not None and self._league_cache.region == region:
                 return self._league_cache
             raise TradeApiError(self.last_league_error)
 
@@ -397,12 +511,24 @@ class Poe2TradeClient:
 
         Returns ``(query_id, item_ids, total_count)``.
         """
+        region = self._region
+        if region == "cn" and not session_id:
+            raise SessionAuthError(
+                "国服市集必须配置有效的 POESESSID（请在插件设置填写或私聊机器人发送 /市集会话 <POESESSID>）",
+                status_code=401,
+            )
+
         session = await self._ensure_session()
-        url = POE2_SEARCH_URL.format(league=quote(league, safe=""))
-        payload = build_account_search_payload(account_name)
+        base = server_http_base(region)
+        encoded_league = quote(league, safe="")
+        url = f"{base}/api/trade2/search/poe2/{encoded_league}"
+        payload = build_account_search_payload(account_name, region=region)
 
         await self.rate_limiter.acquire("search")
-        headers = self._base_headers(session_id=session_id)
+        headers = self._base_headers(
+            session_id=session_id,
+            referer=f"{base}/trade2/search/poe2/{encoded_league}",
+        )
         headers["Content-Type"] = "application/json"
 
         try:
@@ -419,8 +545,8 @@ class Poe2TradeClient:
                     data = {}
 
                 if resp.status in {401, 403}:
-                    if session_id and allow_anonymous_fallback:
-                        # Retry once anonymously so an expired POESESSID never breaks polling.
+                    if region != "cn" and session_id and allow_anonymous_fallback:
+                        # Retry once anonymously on International so an expired POESESSID never breaks polling.
                         LOGGER.warning(
                             "POESESSID 搜索鉴权失败（HTTP %s），自动降级为免登录搜索。",
                             resp.status,
@@ -432,7 +558,7 @@ class Poe2TradeClient:
                             allow_anonymous_fallback=False,
                         )
                     raise SessionAuthError(
-                        f"PoE2 API 鉴权被拒（HTTP {resp.status}）",
+                        f"{region_label(region)}市集鉴权失败（HTTP {resp.status}），请更新 POESESSID",
                         status_code=resp.status,
                     )
                 if resp.status == 429:
@@ -476,12 +602,12 @@ class Poe2TradeClient:
         target_ids = [str(i).strip() for i in item_ids if str(i).strip()][:max_items]
         results: list[dict[str, Any]] = []
 
+        region = self._region
+        base = server_http_base(region)
         for start in range(0, len(target_ids), FETCH_BATCH_SIZE):
             chunk = target_ids[start : start + FETCH_BATCH_SIZE]
-            url = POE2_FETCH_URL.format(
-                ids=",".join(quote(item_id, safe="") for item_id in chunk),
-                query=quote(query_id, safe=""),
-            )
+            ids_part = ",".join(quote(item_id, safe="") for item_id in chunk)
+            url = f"{base}/api/trade2/fetch/{ids_part}?query={quote(query_id, safe='')}"
             await self.rate_limiter.acquire("fetch")
             headers = self._base_headers(session_id=session_id)
             try:
@@ -497,22 +623,28 @@ class Poe2TradeClient:
                     except json.JSONDecodeError:
                         data = {}
 
-                    if resp.status in {401, 403} and session_id:
-                        # Retry this chunk anonymously.
-                        async with session.get(
-                            url,
-                            headers=self._base_headers(session_id=""),
-                            **self._proxy_kwargs(),
-                        ) as retry_resp:
-                            self.rate_limiter.update_from_headers(
-                                "fetch", retry_resp.headers, retry_resp.status
-                            )
-                            if retry_resp.status != 200:
-                                raise TradeApiError(
-                                    f"拉取物品详情失败（HTTP {retry_resp.status}）",
-                                    status_code=retry_resp.status,
+                    if resp.status in {401, 403}:
+                        if region != "cn" and session_id:
+                            # Retry this chunk anonymously on International.
+                            async with session.get(
+                                url,
+                                headers=self._base_headers(session_id=""),
+                                **self._proxy_kwargs(),
+                            ) as retry_resp:
+                                self.rate_limiter.update_from_headers(
+                                    "fetch", retry_resp.headers, retry_resp.status
                                 )
-                            data = await retry_resp.json(content_type=None)
+                                if retry_resp.status != 200:
+                                    raise TradeApiError(
+                                        f"拉取物品详情失败（HTTP {retry_resp.status}）",
+                                        status_code=retry_resp.status,
+                                    )
+                                data = await retry_resp.json(content_type=None)
+                        else:
+                            raise SessionAuthError(
+                                f"{region_label(region)}拉取详情鉴权失败（HTTP {resp.status}），请更新 POESESSID",
+                                status_code=resp.status,
+                            )
                     elif resp.status == 429:
                         raise RateLimitHitError(
                             f"详情接口触发限流（HTTP 429），已冷却 {int(backoff or 60)} 秒",
@@ -548,13 +680,14 @@ class Poe2TradeClient:
         if not session_id:
             raise SessionAuthError("未配置 POESESSID，无法建立实时 WebSocket 连接")
         session = await self._ensure_session()
-        ws_url = POE2_LIVE_WS_URL.format(
-            league=quote(league, safe=""),
-            query=quote(query_id, safe=""),
+        region = self._region
+        ws_url = (
+            f"{server_ws_base(region)}/api/trade2/live/poe2/"
+            f"{quote(league, safe='')}/{quote(query_id, safe='')}"
         )
         headers = {
             "User-Agent": self._user_agent,
-            "Origin": POE2_TRADE_BASE,
+            "Origin": server_http_base(region),
             "Cookie": f"POESESSID={session_id}",
         }
         await self.rate_limiter.acquire("live")

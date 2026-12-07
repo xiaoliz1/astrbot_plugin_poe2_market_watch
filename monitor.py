@@ -27,6 +27,8 @@ from .poe2_client import (
     SessionAuthError,
     TradeApiError,
     build_trade_search_url,
+    normalize_region,
+    region_label,
 )
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.monitor")
@@ -70,6 +72,8 @@ class MarketMonitorEngine:
         self.session_invalid = False
         self._invalid_session_fp = ""
         self.last_live_error: str | None = None
+        self.runtime_session_id = ""
+        self.current_region = "international"
         self.current_league = ""
         self.current_rates = ExchangeRates()
 
@@ -131,8 +135,22 @@ class MarketMonitorEngine:
             return ""
         return value
 
+    def configured_region(self) -> str:
+        return normalize_region(self._get_config("server_region", "international"))
+
+    def set_runtime_session_id(self, raw: str) -> str:
+        """Set or clear a runtime POESESSID saved via private chat command."""
+        cleaned = self.sanitize_session_id(raw)
+        self.runtime_session_id = cleaned
+        if cleaned:
+            self.session_invalid = False
+            self._invalid_session_fp = ""
+            self.last_live_error = None
+        return cleaned
+
     def _active_session_id(self) -> str:
-        sid = self.sanitize_session_id(self._str_cfg("poe2_session_id", ""))
+        raw_sid = self.runtime_session_id or self._str_cfg("poe2_session_id", "")
+        sid = self.sanitize_session_id(raw_sid)
         if not sid:
             self.session_invalid = False
             self._invalid_session_fp = ""
@@ -141,7 +159,7 @@ class MarketMonitorEngine:
         if self.session_invalid and self._invalid_session_fp == fp:
             return ""
         if self.session_invalid and self._invalid_session_fp != fp:
-            # Admin updated POESESSID in WebUI -> clear invalid flag.
+            # Admin updated POESESSID in WebUI or via /市集会话 -> clear invalid flag.
             self.session_invalid = False
             self._invalid_session_fp = ""
             self.last_live_error = None
@@ -152,10 +170,18 @@ class MarketMonitorEngine:
             return
         self.session_invalid = True
         self._invalid_session_fp = self._fingerprint(session_id)
-        self.last_live_error = reason or "POESESSID 鉴权失效（HTTP 401/403），已回退轮询"
-        LOGGER.warning(
-            "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
-        )
+        if self.configured_region() == "cn":
+            self.last_live_error = (
+                reason or "国服 POESESSID 已失效（HTTP 401/403），轮询与实时监控已暂停"
+            )
+            LOGGER.warning("国服 POESESSID 鉴权失效，已暂停监控，等待重新配置。")
+        else:
+            self.last_live_error = (
+                reason or "POESESSID 鉴权失效（HTTP 401/403），已回退免登录轮询"
+            )
+            LOGGER.warning(
+                "POESESSID 鉴权失效，已暂停 WebSocket 实时监听并自动回退为免登录轮询。"
+            )
 
     def start(self) -> None:
         if self._poll_task is None or self._poll_task.done():
@@ -178,16 +204,22 @@ class MarketMonitorEngine:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def refresh_league(self, force: bool = False) -> LeagueContext:
+        region = self.configured_region()
+        self.current_region = region
         self.client.update_network_config(
-            user_agent=self._str_cfg("user_agent", "AstrBotPoE2MarketWatch/1.1.0"),
+            user_agent=self._str_cfg("user_agent", "AstrBotPoE2MarketWatch/1.4.0"),
             proxy_url=self._str_cfg("proxy_url", ""),
+            region=region,
         )
-        refresh_stats = getattr(self.client, "refresh_zh_stats_if_needed", None)
-        if callable(refresh_stats):
-            await refresh_stats()
+        if region != "cn":
+            refresh_stats = getattr(self.client, "refresh_zh_stats_if_needed", None)
+            if callable(refresh_stats):
+                await refresh_stats()
+        cn_rate = self._float_cfg("cn_divine_exalted_rate", 0.0)
         ctx = await self.client.resolve_league_context(
             league_override=self._str_cfg("league_override", ""),
             force_refresh=force,
+            cn_divine_exalted_rate=cn_rate,
         )
         self.current_league = ctx.league
         self.current_rates = ctx.rates
@@ -213,6 +245,13 @@ class MarketMonitorEngine:
                 except TradeApiError as exc:
                     LOGGER.warning("当前赛季识别失败，60秒后重试：%s", exc)
                     await asyncio.sleep(60.0)
+                    continue
+
+                region = self.configured_region()
+
+                if region == "cn" and not self._active_session_id():
+                    await self._stop_all_live_workers()
+                    await asyncio.sleep(20.0)
                     continue
 
                 await self._reconcile_live_workers(ctx.league)
@@ -401,8 +440,9 @@ class MarketMonitorEngine:
                 target = self.targets.get(target_key)
                 if target is None or not target.enabled:
                     return
-                if target.league_name and target.league_name != ctx.league:
-                    target.reset_for_league(ctx.league)
+                scoped_league = ctx.scoped_league_key
+                if target.league_name and target.league_name not in {scoped_league, ctx.league}:
+                    target.reset_for_league(scoped_league)
                 seen_set = set(target.seen_ids)
                 unseen = [i for i in incoming_ids if i not in seen_set]
                 target_snapshot = copy.deepcopy(target)
@@ -417,14 +457,16 @@ class MarketMonitorEngine:
                     session_id=session_id,
                     max_items=MAX_NEW_FETCH_PER_CYCLE,
                 )
+            except SessionAuthError as exc:
+                self._mark_session_invalid(session_id, str(exc))
+                return
             except TradeApiError as exc:
                 LOGGER.warning("实时拉取详情失败（%s）：%s", target_snapshot.account, exc)
                 return
 
             await self._commit_and_notify(
                 target_key=target_key,
-                league=ctx.league,
-                rates=ctx.rates,
+                ctx=ctx,
                 query_id=query_id,
                 all_current_ids=unseen,
                 raw_new_entries=raw_entries,
@@ -443,6 +485,7 @@ class MarketMonitorEngine:
         if ctx is None:
             ctx = await self.refresh_league()
 
+        scoped_league = ctx.scoped_league_key
         async with self._target_lock(target_key):
             async with self._state_lock:
                 target = self.targets.get(target_key)
@@ -450,7 +493,8 @@ class MarketMonitorEngine:
                     return ""
                 account_name = target.account
                 league_changed = bool(
-                    target.league_name and target.league_name != ctx.league
+                    target.league_name
+                    and target.league_name not in {scoped_league, ctx.league}
                 )
                 baseline_ready = target.baseline_ready and not league_changed
                 seen_set = set() if league_changed else set(target.seen_ids)
@@ -462,6 +506,11 @@ class MarketMonitorEngine:
                     account_name,
                     session_id=session_id,
                 )
+            except SessionAuthError as exc:
+                if session_id:
+                    self._mark_session_invalid(session_id, str(exc))
+                await self._record_target_error(target_key, str(exc))
+                return ""
             except RateLimitHitError as exc:
                 await self._record_target_error(target_key, str(exc))
                 return ""
@@ -484,8 +533,7 @@ class MarketMonitorEngine:
                         sample_entries = []
                 await self._commit_baseline(
                     target_key=target_key,
-                    league=ctx.league,
-                    rates=ctx.rates,
+                    ctx=ctx,
                     query_id=query_id,
                     item_ids=item_ids,
                     sample_entries=sample_entries,
@@ -507,14 +555,13 @@ class MarketMonitorEngine:
                     if refreshed_entries:
                         await self._refresh_recent_cache(
                             target_key=target_key,
-                            league=ctx.league,
-                            rates=ctx.rates,
+                            ctx=ctx,
                             query_id=query_id,
                             raw_entries=refreshed_entries,
                         )
                         return query_id
                 await self._record_target_checked(
-                    target_key, league=ctx.league, query_id=query_id
+                    target_key, scoped_league=scoped_league, query_id=query_id
                 )
                 return query_id
 
@@ -525,14 +572,18 @@ class MarketMonitorEngine:
                     session_id=session_id,
                     max_items=MAX_NEW_FETCH_PER_CYCLE,
                 )
+            except SessionAuthError as exc:
+                if session_id:
+                    self._mark_session_invalid(session_id, str(exc))
+                await self._record_target_error(target_key, str(exc))
+                return query_id
             except TradeApiError as exc:
                 await self._record_target_error(target_key, str(exc))
                 return query_id
 
             await self._commit_and_notify(
                 target_key=target_key,
-                league=ctx.league,
-                rates=ctx.rates,
+                ctx=ctx,
                 query_id=query_id,
                 all_current_ids=item_ids,
                 raw_new_entries=raw_entries,
@@ -551,14 +602,14 @@ class MarketMonitorEngine:
             await self._persist_state()
 
     async def _record_target_checked(
-        self, target_key: str, *, league: str, query_id: str
+        self, target_key: str, *, scoped_league: str, query_id: str
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         async with self._state_lock:
             target = self.targets.get(target_key)
             if target is None:
                 return
-            target.league_name = league
+            target.league_name = scoped_league
             if query_id:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
@@ -569,8 +620,7 @@ class MarketMonitorEngine:
         self,
         *,
         target_key: str,
-        league: str,
-        rates: ExchangeRates,
+        ctx: LeagueContext,
         query_id: str,
         raw_entries: list[dict[str, Any]],
     ) -> None:
@@ -581,7 +631,7 @@ class MarketMonitorEngine:
             target = self.targets.get(target_key)
             if target is None:
                 return
-            target.league_name = league
+            target.league_name = ctx.scoped_league_key
             if query_id:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
@@ -593,10 +643,11 @@ class MarketMonitorEngine:
                     item := normalize_fetched_listing(
                         entry,
                         target=target,
-                        league=league,
+                        league=ctx.league,
                         query_id=query_id,
-                        rates=rates,
+                        rates=ctx.rates,
                         max_mods=max_mods,
+                        region=ctx.region,
                     )
                 )
                 is not None
@@ -609,8 +660,7 @@ class MarketMonitorEngine:
         self,
         *,
         target_key: str,
-        league: str,
-        rates: ExchangeRates,
+        ctx: LeagueContext,
         query_id: str,
         item_ids: list[str],
         sample_entries: list[dict[str, Any]],
@@ -621,7 +671,7 @@ class MarketMonitorEngine:
             target = self.targets.get(target_key)
             if target is None:
                 return
-            target.reset_for_league(league)
+            target.reset_for_league(ctx.scoped_league_key)
             target.seen_ids = list(dict.fromkeys(item_ids))[:SEEN_IDS_LIMIT]
             target.baseline_ready = True
             target.last_query_id = query_id
@@ -634,10 +684,11 @@ class MarketMonitorEngine:
                     item := normalize_fetched_listing(
                         entry,
                         target=target,
-                        league=league,
+                        league=ctx.league,
                         query_id=query_id,
-                        rates=rates,
+                        rates=ctx.rates,
                         max_mods=max_mods,
+                        region=ctx.region,
                     )
                 )
                 is not None
@@ -647,8 +698,9 @@ class MarketMonitorEngine:
                 target.last_listing_at = normalized_samples[0].get("indexed") or now_iso
             await self._persist_state()
         LOGGER.info(
-            "已为 %s 建立市集基线（当前在售 %d 件），后续新上架将推送通知。",
+            "已为 %s 建立%s市集基线（当前在售 %d 件），后续新上架将推送通知。",
             target_key,
+            region_label(ctx.region),
             len(item_ids),
         )
 
@@ -656,8 +708,7 @@ class MarketMonitorEngine:
         self,
         *,
         target_key: str,
-        league: str,
-        rates: ExchangeRates,
+        ctx: LeagueContext,
         query_id: str,
         all_current_ids: list[str],
         raw_new_entries: list[dict[str, Any]],
@@ -665,14 +716,18 @@ class MarketMonitorEngine:
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        league = ctx.league
+        rates = ctx.rates
+        region = ctx.region
+        scoped_league = ctx.scoped_league_key
 
         async with self._state_lock:
             target = self.targets.get(target_key)
             if target is None:
                 return
-            if target.league_name and target.league_name != league:
-                target.reset_for_league(league)
-            target.league_name = league
+            if target.league_name and target.league_name not in {scoped_league, league}:
+                target.reset_for_league(scoped_league)
+            target.league_name = scoped_league
             if query_id:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
@@ -688,6 +743,7 @@ class MarketMonitorEngine:
                     query_id=query_id,
                     rates=rates,
                     max_mods=max_mods,
+                    region=region,
                 )
                 if norm is not None and norm["id"] not in existing_seen:
                     normalized_new.append(norm)
@@ -798,9 +854,10 @@ class MarketMonitorEngine:
             )
 
             card_png: bytes | None = None
+            srv_lbl = region_label(region)
             if card_enabled and resolved_font:
                 mode_label = "实时推送" if source_mode == "live" else "自动轮询"
-                subtitle = f"赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
+                subtitle = f"{srv_lbl} · 赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
                 try:
                     card_png = await asyncio.to_thread(
                         render_market_card_png,
@@ -814,6 +871,7 @@ class MarketMonitorEngine:
                         max_mods=max_mods,
                         hidden_count=hidden_count,
                         font_path=resolved_font,
+                        server_label=srv_lbl,
                     )
                 except Exception:
                     LOGGER.exception("渲染市集卡片图片失败，自动回退纯文字。")
@@ -823,6 +881,7 @@ class MarketMonitorEngine:
                 trade_url = build_trade_search_url(
                     str(visible_items[0].get("league") or league),
                     str(visible_items[0].get("query_id") or target_snapshot.last_query_id),
+                    region=str(visible_items[0].get("region") or region),
                 )
                 caption = f"🔗 市集直达：{trade_url}" if trade_url else ""
                 send_text = caption or fallback_text

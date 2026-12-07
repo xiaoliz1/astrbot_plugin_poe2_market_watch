@@ -35,20 +35,27 @@ from .models import (
     parse_target_line,
 )
 from .monitor import MarketMonitorEngine
-from .poe2_client import Poe2TradeClient, TradeApiError, build_trade_search_url
+from .poe2_client import (
+    Poe2TradeClient,
+    TradeApiError,
+    build_trade_search_url,
+    normalize_region,
+    region_label,
+)
 from .rate_limiter import TradeRateLimiter
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch")
 
 KV_TARGETS_KEY = "market_watch_targets"
 KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
+KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
 
 
 @register(
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.3.0",
+    "1.4.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -65,9 +72,10 @@ class Poe2MarketWatchPlugin(Star):
         self._client = Poe2TradeClient(
             rate_limiter=self._rate_limiter,
             user_agent=str(
-                config.get("user_agent", "AstrBotPoE2MarketWatch/1.0.0") or ""
+                config.get("user_agent", "AstrBotPoE2MarketWatch/1.4.0") or ""
             ),
             proxy_url=str(config.get("proxy_url", "") or ""),
+            region=normalize_region(config.get("server_region", "international")),
         )
         self._engine = MarketMonitorEngine(
             client=self._client,
@@ -120,6 +128,10 @@ class Poe2MarketWatchPlugin(Star):
                         sub = ChatSubscription.from_dict(raw_sub)
                         if sub is not None:
                             self._subscriptions[sub.umo] = sub
+
+                saved_sid = await self.get_kv_data(KV_RUNTIME_SESSION_KEY, "")
+                if isinstance(saved_sid, str) and saved_sid.strip():
+                    self._engine.set_runtime_session_id(saved_sid)
 
                 changed = self._merge_preset_targets_locked()
                 if changed:
@@ -197,9 +209,16 @@ class Poe2MarketWatchPlugin(Star):
             return None, ""
         visible = listings[: max(1, limit)]
         hidden = max(0, len(listings) - len(visible))
+        raw_league = str(visible[0].get("league") or target.league_name or "")
+        if ":" in raw_league and raw_league.split(":", 1)[0] in {"cn", "international"}:
+            raw_league = raw_league.split(":", 1)[1]
+        region = str(
+            visible[0].get("region") or self._engine.configured_region()
+        )
         trade_url = build_trade_search_url(
-            str(visible[0].get("league") or target.league_name or ""),
+            raw_league,
             str(visible[0].get("query_id") or target.last_query_id or ""),
+            region=region,
         )
         font_path = str(self._get_config("card_font_path", "") or "").strip()
         proxy_url = str(self._get_config("proxy_url", "") or "").strip()
@@ -236,6 +255,7 @@ class Poe2MarketWatchPlugin(Star):
                 max_mods=max_mods,
                 hidden_count=hidden,
                 font_path=resolved_font,
+                server_label=region_label(region),
             )
         except Exception:
             LOGGER.exception("渲染市集查询卡片失败，自动回退纯文字。")
@@ -377,7 +397,8 @@ class Poe2MarketWatchPlugin(Star):
             "• /商查 <别名或账号#编号> [数量] ：快捷实时查询任意玩家/主播市集上架（发卡片图）\n"
             "• /市集最近 <账号或别名> [数量] ：查看某主播最近上架物品\n"
             "• /市集立即检查 <账号或别名> ：手动拉取一次该账号上架\n"
-            "• /市集状态 ：查看推送诊断、赛季、汇率、限流状态与本群订阅"
+            "• /市集会话 <POESESSID> ：仅限私聊，快速更新国服/国际服 POESESSID\n"
+            "• /市集状态 ：查看区服、推送诊断、赛季、汇率、限流状态与本群订阅"
         )
 
     @filter.command("市集添加")
@@ -776,6 +797,43 @@ class Poe2MarketWatchPlugin(Star):
             return
         yield event.plain_result(f"✅ 已更新退订设置。{remaining_msg}")
 
+    @filter.command("市集会话")
+    async def cmd_set_session(self, event: AstrMessageEvent):
+        """仅限私聊：设置或刷新国服/国际服 POESESSID（免进 WebUI）。"""
+        is_private = getattr(event, "is_private_chat", None)
+        if callable(is_private) and not is_private():
+            yield event.plain_result(
+                "⚠ 为保护账号安全，/市集会话 仅限私聊机器人使用！若已发到群聊请立即撤回并重新登录市集刷新 Cookie。"
+            )
+            return
+        if not self._can_manage(event):
+            yield event.plain_result("当前插件已开启仅管理员可修改全局设置。")
+            return
+        await self._ensure_state_loaded()
+        arg = self._command_argument(event)
+        if not arg:
+            yield event.plain_result(
+                "格式：/市集会话 <POESESSID>（支持直接粘贴 POESESSID=xxx；传 /市集会话 清除 可清除私聊会话并回退 WebUI 配置）"
+            )
+            return
+        if arg.strip().casefold() in {"clear", "清除", "清空", "delete"}:
+            self._engine.set_runtime_session_id("")
+            await self.put_kv_data(KV_RUNTIME_SESSION_KEY, "")
+            self._engine.trigger_reconcile()
+            yield event.plain_result("✅ 已清除通过私聊设置的 POESESSID（若 WebUI 已填写则改用 WebUI 配置）。")
+            return
+
+        cleaned = self._engine.set_runtime_session_id(arg)
+        if not cleaned:
+            yield event.plain_result("POESESSID 格式无效，请复制浏览器 Cookie 中 POESESSID 的值后重试。")
+            return
+        await self.put_kv_data(KV_RUNTIME_SESSION_KEY, cleaned)
+        self._engine.trigger_reconcile()
+        srv = region_label(self._engine.configured_region())
+        yield event.plain_result(
+            f"✅ 已保存{srv} POESESSID（不会在日志或群聊输出），已自动重新触发监控与实时监听。"
+        )
+
     @filter.command("商查")
     async def cmd_quick_lookup(self, event: AstrMessageEvent):
         """快捷查询指定主播或任意 PoE2 账号的最新市集上架（直接出卡片图）。"""
@@ -835,7 +893,8 @@ class Poe2MarketWatchPlugin(Star):
                 )
                 return
             shown_n = min(limit, len(updated.recent_listings))
-            subtitle = f"赛季：{ctx.league}  ·  市集商查（展示 {shown_n}/{len(updated.recent_listings)} 件）"
+            srv_lbl = region_label(ctx.region)
+            subtitle = f"{srv_lbl} · 赛季：{ctx.league}  ·  市集商查（展示 {shown_n}/{len(updated.recent_listings)} 件）"
             png_bytes, trade_url = await self._render_target_card(
                 updated,
                 updated.recent_listings,
@@ -909,6 +968,7 @@ class Poe2MarketWatchPlugin(Star):
                     query_id=query_id,
                     rates=ctx.rates,
                     max_mods=max_mods,
+                    region=ctx.region,
                 )
             )
             is not None
@@ -917,7 +977,8 @@ class Poe2MarketWatchPlugin(Star):
             yield event.plain_result(f"📦 {account_name} 未能解析到有效在售物品。")
             return
 
-        subtitle = f"赛季：{ctx.league}  ·  共在售 {total} 件（展示最新 {len(listings)} 件）"
+        srv_lbl = region_label(ctx.region)
+        subtitle = f"{srv_lbl} · 赛季：{ctx.league}  ·  共在售 {total} 件（展示最新 {len(listings)} 件）"
         png_bytes, trade_url = await self._render_target_card(
             temp_target,
             listings,
@@ -1091,12 +1152,15 @@ class Poe2MarketWatchPlugin(Star):
 
         poll_interval = int(self._get_config("poll_interval_seconds", 180) or 180)
         live_max = int(self._get_config("live_search_max_accounts", 10) or 10)
+        region = self._engine.configured_region()
         raw_sid = self._engine.sanitize_session_id(
-            str(self._get_config("poe2_session_id", "") or "")
+            self._engine.runtime_session_id
+            or str(self._get_config("poe2_session_id", "") or "")
         )
         yield event.plain_result(
             format_status_panel(
                 monitor_enabled=bool(self._get_config("monitor_enabled", False)),
+                region=region,
                 league=league,
                 rates=rates,
                 targets=targets,

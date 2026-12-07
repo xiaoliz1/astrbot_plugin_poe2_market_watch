@@ -11,7 +11,7 @@ from .localization import (
     format_threshold_zh,
 )
 from .models import ChatSubscription, WatchTarget
-from .poe2_client import build_trade_search_url
+from .poe2_client import build_trade_search_url, normalize_region, region_label, server_http_base
 
 
 def format_listing_time(iso_text: str | None) -> str:
@@ -113,8 +113,11 @@ def format_listing_notification(
         )
 
     league = str(listings[0].get("league") or target.league_name or "")
+    if ":" in league and league.split(":", 1)[0] in {"cn", "international"}:
+        league = league.split(":", 1)[1]
     query_id = str(listings[0].get("query_id") or target.last_query_id or "")
-    trade_url = build_trade_search_url(league, query_id)
+    region = str(listings[0].get("region") or "international")
+    trade_url = build_trade_search_url(league, query_id, region=region)
     if trade_url:
         lines.append(f"🔗 市集直达：{trade_url}")
 
@@ -146,8 +149,11 @@ def format_recent_listings(
             )
         )
     league = str(shown[0].get("league") or target.league_name or "")
+    if ":" in league and league.split(":", 1)[0] in {"cn", "international"}:
+        league = league.split(":", 1)[1]
     query_id = str(shown[0].get("query_id") or target.last_query_id or "")
-    trade_url = build_trade_search_url(league, query_id)
+    region = str(shown[0].get("region") or "international")
+    trade_url = build_trade_search_url(league, query_id, region=region)
     if trade_url:
         lines.append(f"🔗 市集直达：{trade_url}")
     return "\n".join(lines)
@@ -228,6 +234,7 @@ def format_subscription_summary(
 def format_status_panel(
     *,
     monitor_enabled: bool,
+    region: str = "international",
     league: str,
     rates: ExchangeRates,
     targets: list[WatchTarget],
@@ -244,38 +251,58 @@ def format_status_panel(
     league_error: str | None = None,
 ) -> str:
     """Render a comprehensive system & subscription status panel with push diagnostics."""
+    norm_region = normalize_region(region)
+    is_cn = norm_region == "cn"
     enabled_targets = [t for t in targets if t.enabled]
     live_capacity = min(len(enabled_targets), max(1, live_max_accounts))
 
     if session_invalid:
-        session_text = "已失效（已自动降级为免登录轮询）"
+        session_text = (
+            "已失效（国服监控已暂停，请私聊发送 /市集会话 <POESESSID> 更新）"
+            if is_cn
+            else "已失效（已自动降级为免登录轮询）"
+        )
     elif has_session:
         session_text = (
             f"已配置（实时监听 {'开启' if live_enabled else '关闭'}，"
             f"在线 {len(active_live_keys)}/{live_capacity}）"
         )
     else:
-        session_text = "未配置（当前使用免登录轮询模式；填写 POESESSID 可自动开启秒级实时监听）"
+        session_text = (
+            "未配置（国服必须填写 POESESSID 才能查询和监控）"
+            if is_cn
+            else "未配置（当前使用免登录轮询模式；填写 POESESSID 可自动开启秒级实时监听）"
+        )
 
     rate_parts: list[str] = []
     if rates.divine_in_exalted > 0:
         rate_parts.append(f"1 神圣 ≈ {format_decimal_amount(round(rates.divine_in_exalted, 1))} 崇高")
     if rates.divine_in_chaos > 0:
         rate_parts.append(f"1 神圣 ≈ {format_decimal_amount(round(rates.divine_in_chaos, 1))} 混沌")
-    rate_text = "｜".join(rate_parts) if rate_parts else "暂未获取"
+    rate_text = (
+        "｜".join(rate_parts)
+        if rate_parts
+        else ("未设置（可在插件设置填写 cn_divine_exalted_rate）" if is_cn else "暂未获取")
+    )
 
     # Build instant push diagnostics so users immediately see why notifications might not fire.
     diag_warnings: list[str] = []
     if not monitor_enabled:
         diag_warnings.append("插件总开关 monitor_enabled 未开启")
+    if is_cn and not has_session:
+        diag_warnings.append("国服市集必须配置 POESESSID（在 WebUI 填写或私聊发送 /市集会话 <POESESSID>）")
     if not enabled_targets:
         diag_warnings.append("尚未添加任何监控目标（发送 /市集添加）")
     if chat_sub is None:
         diag_warnings.append("当前群/私聊尚未订阅（请发送 /市集订阅）")
     if not league:
-        diag_warnings.append("未能识别当前赛季（请检查网络或配置 proxy_url）")
+        diag_warnings.append("未能识别当前赛季（请检查网络配置）")
     if has_session and session_invalid:
-        diag_warnings.append("POESESSID 已失效，实时推送已暂停（轮询仍可用）")
+        diag_warnings.append(
+            "国服 POESESSID 已失效，监控已暂停"
+            if is_cn
+            else "POESESSID 已失效，实时推送已暂停（轮询仍可用）"
+        )
 
     if diag_warnings:
         diag_text = "⚠ " + "；".join(diag_warnings)
@@ -288,12 +315,13 @@ def format_status_panel(
     lines = [
         "📊 PoE2 主播市集监控状态",
         f"推送诊断：{diag_text}",
+        f"当前区服：{region_label(norm_region)}（{server_http_base(norm_region)}）",
         f"监控总开关：{'🟢 运行中' if monitor_enabled else '🔴 未启用（请在 AstrBot 插件设置中开启 monitor_enabled）'}",
         f"当前赛季：{league or '识别失败'}",
         f"参考汇率：{rate_text}",
         f"监控名单：启用 {len(enabled_targets)} / 共 {len(targets)} 人",
         f"会话与实时：{session_text}",
-        f"轮询目标周期：{poll_interval_seconds} 秒（自动遵循 GGG 限流头错峰执行）",
+        f"轮询目标周期：{poll_interval_seconds} 秒（自动遵循限流头错峰执行）",
         f"搜索限流状态：{rate_limit_search}",
         f"详情限流状态：{rate_limit_fetch}",
         f"当前对话订阅：{format_subscription_summary(chat_sub, targets_by_key)}",

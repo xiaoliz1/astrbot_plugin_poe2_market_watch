@@ -223,6 +223,7 @@ def normalize_fetched_listing(
     query_id: str,
     rates: ExchangeRates,
     max_mods: int = 4,
+    region: str = "international",
 ) -> dict[str, Any] | None:
     """Convert raw PoE2 ``/api/trade2/fetch`` entry into a compact serializable dict."""
     if not isinstance(entry, dict):
@@ -270,6 +271,7 @@ def normalize_fetched_listing(
         "character": last_char,
         "alias": target.alias,
         "group": target.group,
+        "region": region,
         "league": league,
         "query_id": query_id,
         "item_name": localize_item_display_name(item),

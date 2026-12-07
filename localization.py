@@ -182,13 +182,21 @@ ITEM_PREFIX_ZH: tuple[tuple[str, str], ...] = (
 
 RARITY_INFO: dict[str, tuple[str, str]] = {
     "unique": ("🟠", "传奇"),
+    "传奇": ("🟠", "传奇"),
     "rare": ("🟡", "稀有"),
+    "稀有": ("🟡", "稀有"),
     "magic": ("🔵", "魔法"),
+    "魔法": ("🔵", "魔法"),
     "normal": ("⚪", "普通"),
+    "普通": ("⚪", "普通"),
     "currency": ("💰", "通货"),
+    "通货": ("💰", "通货"),
     "gem": ("💎", "宝石"),
+    "宝石": ("💎", "宝石"),
     "divination card": ("🃏", "命运卡"),
+    "命运卡": ("🃏", "命运卡"),
     "quest": ("🟢", "任务"),
+    "任务": ("🟢", "任务"),
 }
 
 FRAME_TYPE_TO_RARITY: dict[int, str] = {
@@ -376,14 +384,30 @@ def listing_method_zh(method: str | None) -> str:
     return METHOD_ZH_MAP.get(raw, raw)
 
 
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in str(text or ""))
+
+
 def localize_item_display_name(
     item: dict[str, Any], custom_dict: dict[str, str] | None = None
 ) -> str:
-    """Render a clean Simplified Chinese item name (fallback to English only when unmapped)."""
+    """Render a clean Simplified Chinese item name (supports both EN and native CN payloads)."""
     lookup = custom_dict if custom_dict is not None else ITEM_NAMES_ZH
     name = str(item.get("name", "") or "").strip()
     type_line = str(item.get("typeLine", "") or "").strip()
     base_type = str(item.get("baseType", "") or "").strip()
+
+    # Native CN payloads already carry Simplified Chinese names/baseTypes.
+    if _has_cjk(name) or _has_cjk(base_type) or _has_cjk(type_line):
+        clean_base = base_type or type_line
+        if name and clean_base and name != clean_base:
+            rarity = str(item.get("rarity", "") or "").strip().casefold()
+            frame_type = item.get("frameType")
+            is_unique = rarity in {"unique", "传奇"} or frame_type in {3, 9}
+            if is_unique:
+                return f"{name} · {clean_base}"
+            return clean_base
+        return name or clean_base or "未知物品"
 
     # 1. Unique / named items (both name and base/typeLine present).
     if name:
@@ -469,6 +493,9 @@ def translate_mod_entry(
 
     raw_desc = str(entry.get("description") or entry.get("text") or "")
     cleaned_en = clean_poe2_mod_text(raw_desc)
+    # Tencent CN API already returns native Simplified Chinese mod text.
+    if _has_cjk(cleaned_en):
+        return cleaned_en
     raw_hash = str(entry.get("hash") or "").strip()
     if not raw_hash:
         return cleaned_en

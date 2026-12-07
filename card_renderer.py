@@ -322,6 +322,7 @@ def render_market_card_png(
     max_mods: int = 4,
     hidden_count: int = 0,
     font_path: str = "",
+    server_label: str = "国际服",
 ) -> bytes | None:
     """Render a PoE2 dark RPG item showcase card into PNG bytes.
 
@@ -729,7 +730,7 @@ def render_market_card_png(
 
     # 4. Footer
     now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
-    footer_left = "PoE2 主播市集监控 · 国际服官方市集数据（点击下方链接直达市集）"
+    footer_left = f"PoE2 主播市集监控 · {server_label}官方市集数据（点击下方链接直达市集）"
     footer_right = now_str
     rw = _text_width(draw, footer_right, font_footer)
     draw.text((OUTER_PAD + 4, total_h - footer_h + 6), footer_left, font=font_footer, fill=(104, 114, 134))

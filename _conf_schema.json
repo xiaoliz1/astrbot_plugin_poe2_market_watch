@@ -6,11 +6,25 @@
     "obvious_hint": true,
     "hint": "开启后才会轮询/监听市集；每个账号首次检查仅建立基线，不会刷屏补发历史在售物品。"
   },
+  "server_region": {
+    "type": "string",
+    "description": "PoE2 区服选择",
+    "default": "international",
+    "options": ["international", "cn"],
+    "obvious_hint": true,
+    "hint": "international = 国际服（pathofexile.com，免登录可轮询）；cn = 腾讯国服（poe.game.qq.com，必须填写国服 POESESSID）。"
+  },
   "league_override": {
     "type": "string",
     "description": "手动指定赛季名（留空自动识别）",
     "default": "",
-    "hint": "留空时自动从 Poe2Scout 与官网 API 识别当前赛季并同步神圣/崇高/混沌石汇率。"
+    "hint": "留空自动识别当前赛季（国际服走 Poe2Scout/官网，国服走 poe.game.qq.com 如「周年庆巅峰挑战」）；也可手动指定赛季名。"
+  },
+  "cn_divine_exalted_rate": {
+    "type": "float",
+    "description": "国服参考汇率：1 神圣石 ≈ 多少崇高石（可选，0 表示不跨通货换算）",
+    "default": 0.0,
+    "hint": "仅国服生效。填写后可支持跨通货门槛换算（例如设 1d 门槛时自动折算崇高石报价）；同通货过滤不受影响。"
   },
   "poll_interval_seconds": {
     "type": "int",
@@ -20,10 +34,10 @@
   },
   "poe2_session_id": {
     "type": "string",
-    "description": "可选 POESESSID（用于开启重点主播实时 WebSocket 推送）",
+    "description": "POESESSID（国服必填；国际服选填，用于开启秒级实时 WebSocket 推送）",
     "default": "",
     "obvious_hint": true,
-    "hint": "不填也能免登录轮询；填写后可对标记为 live 的目标启用秒级实时推送。若失效会自动降级为免登录轮询，不会中断监控。"
+    "hint": "国服从 https://poe.game.qq.com/trade2 登录后按 F12 复制 POESESSID；国际服从 pathofexile.com 获取。也可私聊机器人发送 /市集会话 <POESESSID> 随时刷新。"
   },
   "live_search_enabled": {
     "type": "bool",
