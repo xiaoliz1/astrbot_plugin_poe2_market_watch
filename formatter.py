@@ -65,6 +65,10 @@ def format_single_listing_lines(
 
     lines = [f"{emoji} [{rarity_zh}] {item_name}{meta_suffix}"]
 
+    sniper_hits = listing.get("sniper_hits") or []
+    if sniper_hits:
+        lines.append(f"   🎯 狙击命中：{' / '.join(str(x) for x in sniper_hits[:5])}")
+
     price_str = format_price_with_estimate(listing)
     if listing.get("price_dropped") and listing.get("old_price_text"):
         pct = listing.get("price_drop_pct")
@@ -101,7 +105,9 @@ def format_listing_notification(
         badge = "⚡实时" if source_mode == "live" else "🔄轮询"
         action_text = f"新上架 {len(listings)} 件物品"
     group_tag = f"[{target.group}] " if target.group else ""
-    header = f"🛒 {group_tag}{target.display_name} {action_text}（{badge}）"
+    has_sniper = any(item.get("sniper_hits") for item in listings)
+    sniper_prefix = "🎯【狙击命中】" if has_sniper else "🛒 "
+    header = f"{sniper_prefix}{group_tag}{target.display_name} {action_text}（{badge}）"
     lines = [header]
 
     visible = listings[: max(1, max_details)]

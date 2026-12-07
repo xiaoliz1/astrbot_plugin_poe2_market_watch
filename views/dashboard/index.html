@@ -66,6 +66,8 @@
   .pill.green { background: rgba(61,220,151,0.12); border-color: rgba(61,220,151,0.4); color: var(--green); }
   .pill.red { background: rgba(255,107,107,0.12); border-color: rgba(255,107,107,0.4); color: var(--red); }
   .pill.blue { background: rgba(122,162,255,0.12); border-color: rgba(122,162,255,0.4); color: var(--blue); }
+  .pill.cyan { background: rgba(92,225,230,0.12); border-color: rgba(92,225,230,0.4); color: var(--cyan); }
+  .pill.sniper { background: rgba(255,107,107,0.2); border-color: rgba(255,209,102,0.65); color: var(--gold-bright); }
 
   .container { max-width: 1680px; width: 100%; margin: 0 auto; padding: 18px 22px 56px; }
 
@@ -258,6 +260,13 @@
   .item-card.r-稀有 { border-color: rgba(245,216,120,0.4); border-left-color: var(--rare); }
   .item-card.r-魔法 { border-color: rgba(143,180,255,0.4); border-left-color: var(--magic); }
   .item-card.r-宝石 { border-color: rgba(82,209,198,0.4); border-left-color: var(--gem); }
+  .item-card.sniper-hit { box-shadow: 0 0 0 1px rgba(255,209,102,0.5), 0 0 20px rgba(255,107,107,0.16); }
+  .sniper-banner {
+    margin: 0 0 8px; padding: 5px 9px; border-radius: 7px;
+    background: rgba(255,107,107,0.14); border: 1px solid rgba(255,209,102,0.45);
+    color: var(--gold-bright); font-size: 12px; font-weight: 700;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
   .item-icon {
     width: 74px; height: 74px; flex-shrink: 0;
     background: #0a0c12; border: 1px solid var(--border); border-radius: 9px;
@@ -437,6 +446,8 @@
         <button class="sort-chip" id="chip-price_desc" onclick="setFeedSort('price_desc')">💰 价格高→低</button>
         <button class="sort-chip" id="chip-price_asc" onclick="setFeedSort('price_asc')">💰 价格低→高</button>
         <button class="sort-chip" id="chip-divine" onclick="toggleFeedDivine()">💎 仅看神圣石</button>
+        <button class="sort-chip" id="chip-sniper" onclick="toggleFeedSniper()">🎯 仅看狙击命中 (0)</button>
+        <button class="btn sm" id="btnSniperConfig" onclick="openSniperModal()">🎯 设置狙击关键词</button>
       </div>
       <div class="sort-meta" id="feedCountMeta">共 0 件</div>
     </div>
@@ -448,8 +459,15 @@
     <div class="toolbar">
       <button class="btn primary" onclick="openTargetModal()">+ 添加监控目标</button>
       <button class="btn" onclick="openBulkModal()">📋 批量导入</button>
-      <input class="input" id="targetSearch" placeholder="过滤账号 / 别名 / 特点 / 主攻方向 / 分组 / 归属人…" oninput="renderTargets()" style="min-width:250px">
+      <button class="btn" onclick="openExportModal()">📤 导出名单</button>
+      <input class="input" id="targetSearch" placeholder="过滤账号 / 别名 / 特点 / 主攻方向 / 分组 / 归属人…" oninput="renderTargets()" style="min-width:240px">
       <select id="targetGroupFilter" onchange="renderTargets()"><option value="">全部分组</option></select>
+      <select id="targetSortMode" onchange="renderTargets()">
+        <option value="default">↕ 排序：默认分组字母</option>
+        <option value="listing_desc">🔥 排序：最近出货优先</option>
+        <option value="cache_desc">📦 排序：在售缓存最多</option>
+        <option value="notified_desc">📨 排序：累计推送最多</option>
+      </select>
       <select id="targetViewMode" onchange="renderTargets()">
         <option value="by_owner">📂 按归属分类（我的 / 他人）</option>
         <option value="by_sub">💬 按订阅会话分类</option>
@@ -461,6 +479,13 @@
         <button class="sort-chip active" id="tchip-all" onclick="setTargetCategory('all')">📋 全部名单 (0)</button>
         <button class="sort-chip" id="tchip-mine" onclick="setTargetCategory('mine')">⭐ 我的 / 管理员 (0)</button>
         <button class="sort-chip" id="tchip-others" onclick="setTargetCategory('others')">👥 其他人添加 / 订阅 (0)</button>
+        <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
+        <button class="sort-chip active" id="sfchip-all" onclick="setTargetStockFilter('all')">全部状态</button>
+        <button class="sort-chip" id="sfchip-stocked" onclick="setTargetStockFilter('stocked')">🔥 有在售货 (0)</button>
+        <button class="sort-chip" id="sfchip-zero" onclick="setTargetStockFilter('zero')">🧊 0 货冷号 (0)</button>
+        <button class="sort-chip" id="sfchip-paused" onclick="setTargetStockFilter('paused')">⏸ 已暂停 (0)</button>
+        <button class="sort-chip" id="sfchip-error" onclick="setTargetStockFilter('error')">⚠ 报错 (0)</button>
+        <button class="btn sm" onclick="selectAllZeroStockTargets()" title="一键勾选当前全部在售缓存为 0 的已启用账号，方便批量暂停">🧊 一键勾选 0 货号</button>
       </div>
       <div class="sort-meta" id="targetsCountMeta">共 0 人</div>
     </div>
@@ -661,6 +686,7 @@
     <div style="margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn sm" onclick="fillPopularCrafters()">✨ 填入常用热门主播（13人）</button>
       <button class="btn sm primary" onclick="fillDedicatedCrafters()">🔥 填入专职做装大佬（25人）</button>
+      <button class="btn sm" onclick="fillMirrorShopCrafters()" style="border-color:rgba(200,155,60,0.55);color:var(--gold-bright)">🪞 填入镜子店大佬（TFT / Settle Shop）</button>
     </div>
     <div class="modal-actions">
       <button class="btn" onclick="closeModal('bulkModal')">取消</button>
@@ -736,6 +762,53 @@
   </div>
 </div>
 
+<!-- Export Targets Modal -->
+<div class="modal-bg" id="exportModal">
+  <div class="modal" style="max-width:640px">
+    <h3>📤 导出 / 备份监控名单</h3>
+    <div class="toolbar" style="margin-bottom:10px">
+      <select id="exportScope" onchange="refreshExportText()">
+        <option value="all">导出全部监控目标</option>
+        <option value="filtered">仅导出当前筛选显示的目标</option>
+        <option value="selected">仅导出已勾选目标</option>
+      </select>
+      <span style="font-size:12px;color:var(--muted)" id="exportCountHint">共 0 条</span>
+    </div>
+    <div class="field">
+      <label>标准批量格式（可直接粘贴回「批量导入」或 <code>/市集批量添加</code> 恢复）：</label>
+      <textarea class="input" id="exportText" rows="12" readonly style="font-family:monospace;font-size:12px;white-space:pre"></textarea>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('exportModal')">关闭</button>
+      <button class="btn" onclick="copyExportText()">📋 一键复制</button>
+      <button class="btn primary" onclick="downloadExportText()">💾 下载 .txt 备份</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sniper Keywords Modal -->
+<div class="modal-bg" id="sniperModal">
+  <div class="modal" style="max-width:560px">
+    <h3>🎯 极品词缀 / 物品关键词狙击</h3>
+    <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px">
+      当主播新上架物品的<strong>名称、底材、稀有度或任意词缀</strong>命中下列任一关键词时，将在实时上架流与 QQ 推送卡片中自动高亮提示「🎯 狙击命中」。
+    </p>
+    <div class="field">
+      <label>狙击关键词（逗号或换行分隔，不区分大小写，最多 60 个）</label>
+      <textarea class="input" id="sniperInput" rows="6" placeholder="例如：&#10;魔镜&#10;+3&#10;+4&#10;所有法术技能&#10;暴击&#10;移动速度&#10;裂隙戒指"></textarea>
+    </div>
+    <div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn sm" onclick="appendSniperPreset('crafting')">⚡ 填入常用极品词缀</button>
+      <button class="btn sm" onclick="appendSniperPreset('mirror')">🪞 填入镜子/毕业底材</button>
+      <button class="btn sm danger" onclick="document.getElementById('sniperInput').value=''">清空</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" onclick="closeModal('sniperModal')">取消</button>
+      <button class="btn primary" onclick="saveSniperKeywords()">保存并生效</button>
+    </div>
+  </div>
+</div>
+
 <!-- In-page Confirm Modal (works inside sandboxed AstrBot iframes where window.confirm is blocked) -->
 <div class="modal-bg" id="confirmModal">
   <div class="modal" style="max-width:420px">
@@ -762,6 +835,10 @@ let stateSubs = [];
 let stateSessions = [];
 let stateLookupListings = [];
 let stateTargetCategory = 'all';
+let stateTargetStockFilter = 'all';
+let stateFeedSniperOnly = false;
+let stateSniperKeywords = [];
+let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
 
 function esc(s) {
@@ -924,13 +1001,17 @@ function fmtModLine(raw) {
 
 function channelLinkHtml(url) {
   if (!url || !/^https?:\/\//i.test(url)) return '';
-  const isTwitch = /twitch\.tv/i.test(url);
-  const label = isTwitch ? 'Twitch ↗' : '频道 ↗';
+  let label = '频道 ↗';
+  if (/twitch\.tv/i.test(url)) label = 'Twitch ↗';
+  else if (/forbiddentrove\.com/i.test(url)) label = 'TFT ↗';
+  else if (/thesettle\.shop/i.test(url)) label = 'Settle ↗';
+  else if (/youtube\.com|youtu\.be/i.test(url)) label = 'YT ↗';
   return `<a class="twitch-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 }
 
 function renderItemCard(it, showSeller = true) {
   const rarity = it.rarity_zh || '物品';
+  const sniperHits = Array.isArray(it.sniper_hits) ? it.sniper_hits : [];
   const divEst = (it.divine_value && it.price_currency && !['divine','divineorb'].includes(String(it.price_currency).toLowerCase()) && it.divine_value >= 0.01)
     ? `<small>≈ ${Number(it.divine_value).toFixed(2)} 神圣石</small>` : '';
   const modsHtml = (it.mods || []).map(fmtModLine).join('');
@@ -940,8 +1021,11 @@ function renderItemCard(it, showSeller = true) {
     ? `<span${specTitle}>👤 ${esc(it.display_seller || it.account || '')} ${it.group ? `<span class="pill" style="padding:1px 7px;font-size:11px">${esc(it.group)}</span>` : ''}${channelLinkHtml(it.twitch_url)}</span>`
     : `<span>${esc(it.method || '市集上架')}</span>`;
   const linkHtml = it.trade_url ? `<a href="${esc(it.trade_url)}" target="_blank" rel="noopener">市集直达 ↗</a>` : '';
+  const sniperHtml = sniperHits.length
+    ? `<div class="sniper-banner">🎯 狙击命中：${sniperHits.map(h => `<span class="pill sniper" style="padding:1px 7px;font-size:11px">${esc(h)}</span>`).join('')}</div>`
+    : '';
   return `
-    <div class="item-card r-${esc(rarity)}">
+    <div class="item-card r-${esc(rarity)}${sniperHits.length ? ' sniper-hit' : ''}">
       <div class="item-icon">${iconHtml}</div>
       <div class="item-body">
         <div class="item-head">
@@ -955,6 +1039,7 @@ function renderItemCard(it, showSeller = true) {
           ${it.price_dropped ? `<span class="pill green" style="padding:1px 7px;font-size:11px">📉 降价 -${esc(it.price_drop_pct || '')}%${it.old_price_text ? ` · 原 ${esc(it.old_price_text)}` : ''}</span>` : ''}
           <span>${esc(it.method || '')} · ${esc(fmtTime(it.indexed))}</span>
         </div>
+        ${sniperHtml}
         ${modsHtml ? `<div class="mod-list">${modsHtml}</div>` : ''}
         <div class="item-foot">${sellerHtml}${linkHtml}</div>
       </div>
@@ -987,7 +1072,18 @@ async function loadOverview() {
   }
 
   document.getElementById('statTargets').textContent = `${d.enabled_targets} / ${d.total_targets}`;
-  document.getElementById('statGroups').textContent = d.groups.length ? `分组：${d.groups.join('、')}` : '暂无分组';
+  const coldCount = Number(d.cold_targets || 0);
+  stateSniperKeywords = Array.isArray(d.sniper_keywords) ? d.sniper_keywords : [];
+  const btnSniper = document.getElementById('btnSniperConfig');
+  if (btnSniper) {
+    btnSniper.textContent = stateSniperKeywords.length
+      ? `🎯 狙击关键词 (${stateSniperKeywords.length})`
+      : '🎯 设置狙击关键词';
+  }
+  const groupSummary = d.groups.length ? `分组：${d.groups.join('、')}` : '暂无分组';
+  document.getElementById('statGroups').textContent = coldCount > 0
+    ? `${groupSummary} · 🧊低频 ${coldCount} 人`
+    : groupSummary;
   if (d.live_enabled) {
     document.getElementById('statLiveLabel').textContent = 'WebSocket 实时 / 会话池';
     document.getElementById('statLive').textContent = `${d.active_live_count} 在线 · ${validPool} 会话`;
@@ -1011,7 +1107,9 @@ async function loadOverview() {
     ['当前赛季', esc(d.league || '识别失败')],
     ['订阅强制绑定 POESESSID', d.require_user_session ? '<span class="pill green">已开启（订阅前发送 F12 教程）</span>' : '<span class="pill">未强制</span>'],
     ['POESESSID 会话池', validPool > 0 ? `<span class="pill green">有效 ${validPool} 个（用户私聊绑定 ${userSids} 个）</span>` : '<span class="pill red">暂无有效会话</span>'],
-    ['轮询目标周期', `${d.poll_interval_seconds} 秒（使用 POESESSID 持续错峰轮询）`],
+    ['轮询目标周期', `${d.poll_interval_seconds} 秒（使用 POESESSID 持续错峰轮询；连续 3 轮 0 货号自动降频为 10 分钟复查）`],
+    ['智能冷号降频', coldCount > 0 ? `<span class="pill cyan">🧊 当前 ${coldCount} 个 0 货冷号处于低频省限流模式</span>` : '<span class="pill green">全部在售活跃轮询</span>'],
+    ['关键词狙击规则', stateSniperKeywords.length ? `<span class="pill gold">🎯 已配置 ${stateSniperKeywords.length} 个词条（${esc(stateSniperKeywords.slice(0, 6).join('、'))}${stateSniperKeywords.length > 6 ? '…' : ''}）</span>` : '<span class="pill">未设置（可在实时上架流配置）</span>'],
     ['大幅降价捡漏提醒', d.price_drop_alert_enabled ? `<span class="pill green">已开启（降幅 ≥ ${d.price_drop_min_percent || 15}% 推送）</span>` : '<span class="pill">未开启</span>'],
     ['搜索限流状态', esc(d.rate_limit_search)],
     ['详情限流状态', esc(d.rate_limit_fetch)],
@@ -1046,6 +1144,100 @@ function setTargetCategory(cat) {
     if (el) el.classList.toggle('active', stateTargetCategory === k);
   });
   renderTargets();
+}
+
+function setTargetStockFilter(mode) {
+  stateTargetStockFilter = mode || 'all';
+  ['all', 'stocked', 'zero', 'paused', 'error'].forEach(k => {
+    const el = document.getElementById('sfchip-' + k);
+    if (el) el.classList.toggle('active', stateTargetStockFilter === k);
+  });
+  renderTargets();
+}
+
+function selectAllZeroStockTargets() {
+  const zeroTargets = stateTargets.filter(t => t.enabled && Number(t.recent_count || 0) === 0);
+  if (!zeroTargets.length) {
+    return showToast('当前没有在售缓存为 0 的已启用目标');
+  }
+  zeroTargets.forEach(t => selectedTargetKeys.add(t.key));
+  setTargetStockFilter('zero');
+  showToast(`已一键勾选 ${zeroTargets.length} 个 0 货号，可直接点击「⏸ 批量暂停」`);
+}
+
+function formatTargetExportLine(t) {
+  const curSuffix = {divine: 'd', exalted: 'e', chaos: 'c'};
+  const parts = [t.account];
+  if (t.alias) parts.push(t.alias);
+  parts.push(t.group || '默认分组');
+  if (Number(t.min_price_amount || 0) > 0) {
+    parts.push(`${t.min_price_amount}${curSuffix[t.min_price_currency] || 'd'}`);
+  }
+  if (t.live) parts.push('live');
+  if (t.custom_twitch_url) parts.push(`twitch=${t.custom_twitch_url}`);
+  if (t.custom_specialty) parts.push(`特点=${t.custom_specialty}`);
+  return parts.join(' | ');
+}
+
+function openExportModal() {
+  const sel = document.getElementById('exportScope');
+  if (sel) {
+    sel.value = selectedTargetKeys.size > 0 ? 'selected' : 'all';
+  }
+  refreshExportText();
+  document.getElementById('exportModal').classList.add('show');
+}
+
+function refreshExportText() {
+  const scope = (document.getElementById('exportScope') && document.getElementById('exportScope').value) || 'all';
+  let list = stateTargets;
+  if (scope === 'filtered') list = lastFilteredTargets;
+  else if (scope === 'selected') list = stateTargets.filter(t => selectedTargetKeys.has(t.key));
+  const lines = list.map(formatTargetExportLine);
+  const ta = document.getElementById('exportText');
+  if (ta) ta.value = lines.join('\n');
+  const hint = document.getElementById('exportCountHint');
+  if (hint) hint.textContent = `共 ${lines.length} 条`;
+}
+
+async function copyExportText() {
+  const ta = document.getElementById('exportText');
+  if (!ta || !ta.value.trim()) return showToast('没有可导出的内容');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(ta.value);
+    } else {
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+    }
+    showToast('已复制监控名单到剪贴板');
+  } catch (_) {
+    ta.focus();
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast('已复制监控名单到剪贴板');
+    } catch (e2) {
+      showToast('自动复制受限，请手动 Ctrl+C 复制框内文本');
+    }
+  }
+}
+
+function downloadExportText() {
+  const ta = document.getElementById('exportText');
+  if (!ta || !ta.value.trim()) return showToast('没有可导出的内容');
+  const blob = new Blob([ta.value], {type: 'text/plain;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `poe2_market_watch_targets_${stamp}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('已下载监控名单备份文件');
 }
 
 function updateBatchBar() {
@@ -1175,7 +1367,11 @@ function renderTargetRowHtml(t) {
   const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
   const statusPill = !t.enabled
     ? '<span class="pill">⏸ 已暂停</span>'
-    : (t.active_live ? '<span class="pill green">⚡ 实时在线</span>' : '<span class="pill blue">🔄 轮询中</span>');
+    : (t.active_live
+      ? '<span class="pill green">⚡ 实时在线</span>'
+      : (t.is_cold
+        ? `<span class="pill cyan" title="连续 ${esc(t.empty_streak)} 轮无在售，已自动降频为 10 分钟复查一次">🧊 冷号低频</span>`
+        : '<span class="pill blue">🔄 轮询中</span>'));
   const thresh = t.min_price_amount > 0 ? `≥ ${t.min_price_amount} ${curMap[t.min_price_currency] || t.min_price_currency}` : '不限';
   const errHtml = t.last_error ? `<div style="color:var(--red);font-size:11px;margin-top:3px">⚠ ${esc(t.last_error)}</div>` : '';
   const ownerPill = t.owner_is_admin
@@ -1222,23 +1418,66 @@ function renderTargetRowHtml(t) {
     </tr>`;
 }
 
+function sortTargetRows(list, mode) {
+  const arr = list.slice();
+  if (mode === 'listing_desc') {
+    arr.sort((a, b) => {
+      const ta = String(a.last_listing_at || '');
+      const tb = String(b.last_listing_at || '');
+      if (ta !== tb) return tb.localeCompare(ta);
+      return Number(b.recent_count || 0) - Number(a.recent_count || 0);
+    });
+  } else if (mode === 'cache_desc') {
+    arr.sort((a, b) => {
+      const diff = Number(b.recent_count || 0) - Number(a.recent_count || 0);
+      if (diff !== 0) return diff;
+      return String(b.last_listing_at || '').localeCompare(String(a.last_listing_at || ''));
+    });
+  } else if (mode === 'notified_desc') {
+    arr.sort((a, b) => {
+      const diff = Number(b.total_notified || 0) - Number(a.total_notified || 0);
+      if (diff !== 0) return diff;
+      return Number(b.recent_count || 0) - Number(a.recent_count || 0);
+    });
+  }
+  return arr;
+}
+
 function renderTargets() {
   const q = (document.getElementById('targetSearch').value || '').trim().toLowerCase();
   const grp = document.getElementById('targetGroupFilter').value;
+  const sortMode = (document.getElementById('targetSortMode') && document.getElementById('targetSortMode').value) || 'default';
   const viewMode = (document.getElementById('targetViewMode') && document.getElementById('targetViewMode').value) || 'by_owner';
 
   const mineTotal = stateTargets.filter(t => t.owner_is_admin || t.my_subscribed).length;
   const othersTotal = stateTargets.filter(t => !t.owner_is_admin || t.other_subscribed).length;
+  const stockedTotal = stateTargets.filter(t => Number(t.recent_count || 0) > 0).length;
+  const zeroTotal = stateTargets.filter(t => t.enabled && Number(t.recent_count || 0) === 0).length;
+  const pausedTotal = stateTargets.filter(t => !t.enabled).length;
+  const errTotal = stateTargets.filter(t => !!t.last_error).length;
+
   const allChip = document.getElementById('tchip-all');
   const mineChip = document.getElementById('tchip-mine');
   const othersChip = document.getElementById('tchip-others');
   if (allChip) allChip.textContent = `📋 全部名单 (${stateTargets.length})`;
   if (mineChip) mineChip.textContent = `⭐ 我的 / 管理员 (${mineTotal})`;
   if (othersChip) othersChip.textContent = `👥 其他人添加 / 订阅 (${othersTotal})`;
+  const sfStocked = document.getElementById('sfchip-stocked');
+  const sfZero = document.getElementById('sfchip-zero');
+  const sfPaused = document.getElementById('sfchip-paused');
+  const sfErr = document.getElementById('sfchip-error');
+  if (sfStocked) sfStocked.textContent = `🔥 有在售货 (${stockedTotal})`;
+  if (sfZero) sfZero.textContent = `🧊 0 货冷号 (${zeroTotal})`;
+  if (sfPaused) sfPaused.textContent = `⏸ 已暂停 (${pausedTotal})`;
+  if (sfErr) sfErr.textContent = `⚠ 报错 (${errTotal})`;
 
-  const rows = stateTargets.filter(t => {
+  const filteredRows = stateTargets.filter(t => {
     if (stateTargetCategory === 'mine' && !(t.owner_is_admin || t.my_subscribed)) return false;
     if (stateTargetCategory === 'others' && !(!t.owner_is_admin || t.other_subscribed)) return false;
+    if (stateTargetStockFilter === 'stocked' && Number(t.recent_count || 0) <= 0) return false;
+    if (stateTargetStockFilter === 'zero' && !(t.enabled && Number(t.recent_count || 0) === 0)) return false;
+    if (stateTargetStockFilter === 'paused' && t.enabled) return false;
+    if (stateTargetStockFilter === 'error' && !t.last_error) return false;
     if (grp && t.group !== grp) return false;
     if (q) {
       const subText = (t.subscribers || []).map(s => `${s.label} ${s.owner_name}`).join(' ');
@@ -1246,6 +1485,8 @@ function renderTargets() {
     }
     return true;
   });
+  const rows = sortTargetRows(filteredRows, sortMode);
+  lastFilteredTargets = rows;
 
   const metaEl = document.getElementById('targetsCountMeta');
   if (metaEl) metaEl.textContent = `当前显示 ${rows.length} / 总计 ${stateTargets.length} 人`;
@@ -1373,6 +1614,8 @@ function syncFeedControls() {
   });
   const divChip = document.getElementById('chip-divine');
   if (divChip) divChip.classList.toggle('active', curVal === 'divine');
+  const sniperChip = document.getElementById('chip-sniper');
+  if (sniperChip) sniperChip.classList.toggle('active', !!stateFeedSniperOnly);
 }
 
 function setFeedSort(mode) {
@@ -1386,6 +1629,45 @@ function toggleFeedDivine() {
   sel.value = sel.value === 'divine' ? '' : 'divine';
   syncFeedControls();
   loadFeed();
+}
+
+function toggleFeedSniper() {
+  stateFeedSniperOnly = !stateFeedSniperOnly;
+  syncFeedControls();
+  loadFeed();
+}
+
+function openSniperModal() {
+  document.getElementById('sniperInput').value = (stateSniperKeywords || []).join('\n');
+  document.getElementById('sniperModal').classList.add('show');
+}
+
+function appendSniperPreset(kind) {
+  const presets = {
+    crafting: ['+3', '+4', '+5', '所有法术技能', '所有投射物技能', '暴击率', '暴击伤害', '移动速度', '精魂'],
+    mirror: ['魔镜', 'Mirror', '裂隙戒指', 'Breach Ring', '双孔', '腐化', 'Astramentis', 'Ingenuity', 'Headhunter'],
+  };
+  const ta = document.getElementById('sniperInput');
+  const existing = (ta.value || '').split(/[\r\n,，、;；|]+/).map(s => s.trim()).filter(Boolean);
+  const seen = new Set(existing.map(s => s.toLowerCase()));
+  (presets[kind] || []).forEach(k => {
+    if (!seen.has(k.toLowerCase())) {
+      existing.push(k);
+      seen.add(k.toLowerCase());
+    }
+  });
+  ta.value = existing.join('\n');
+}
+
+async function saveSniperKeywords() {
+  const raw = document.getElementById('sniperInput').value;
+  try {
+    const res = await apiPost('sniper/set', {keywords: raw});
+    stateSniperKeywords = Array.isArray(res.keywords) ? res.keywords : [];
+    closeModal('sniperModal');
+    showToast(`已保存 ${stateSniperKeywords.length} 个狙击关键词`);
+    await Promise.all([loadOverview(), loadFeed()]);
+  } catch (e) { showToast('保存失败：' + e.message); }
 }
 
 async function loadFeed() {
@@ -1407,9 +1689,13 @@ async function loadFeed() {
   if (cur) params.currency = cur;
   if (sort) params.sort = sort;
   if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
+  if (stateFeedSniperOnly) params.sniper_only = '1';
   const res = await apiGet('feed', params);
   const items = (res && res.items) ? res.items : [];
   const total = (res && typeof res.total === 'number') ? res.total : items.length;
+  const sniperHitCount = (res && typeof res.sniper_hit_count === 'number') ? res.sniper_hit_count : 0;
+  const sniperChip = document.getElementById('chip-sniper');
+  if (sniperChip) sniperChip.textContent = `🎯 仅看狙击命中 (${sniperHitCount})`;
   const metaEl = document.getElementById('feedCountMeta');
   if (metaEl) {
     metaEl.textContent = total > items.length
@@ -1512,6 +1798,28 @@ function fillDedicatedCrafters() {
     'redviles#5196 | redviles | 做装大佬 | 2d',
     'TIJOLINHOPRAY#4121 | TioHideout | 做装大佬 | 2d',
     '1_mana_left#5237 | Connor | 做装大佬 | 5d',
+  ].join('\n');
+}
+
+function fillMirrorShopCrafters() {
+  document.getElementById('bulkText').value = [
+    'TwitchTVSpicysushi#7614 | SpicySushi | 镜子店大佬 | 5d | live',
+    'christophermoltisanti#0302 | 787prada | 镜子店大佬 | 5d | live',
+    'fubgun#1755 | Fubgun | 镜子店大佬 | 5d | live',
+    'Singleton#9720 | Singleton | 镜子店大佬 | 5d',
+    'poogf02#7956 | 老匹PoogF | 镜子店大佬 | 3d',
+    'AryyzTwitchTv#6560 | Aryzz | 镜子店大佬 | 3d',
+    'ShadyBroker#3592 | ShadyBroker | 镜子店大佬 | 3d',
+    'Critmedin#6752 | Critmedin | 镜子店大佬 | 3d',
+    'redviles#5196 | redviles | 镜子店大佬 | 2d',
+    'Mr9LivesTwitch#0687 | Mr9Lives | 镜子店大佬 | 3d',
+    'Tarekis#5639 | Tarekis | 镜子店大佬 | 3d',
+    'Pouleeet#7134 | Zeeboub | 镜子店大佬 | 3d',
+    'JeNebu#4995 | TFT总店 | 镜子店大佬 | 5d',
+    'Marcarrian#4714 | Marcarrian | 镜子店大佬 | 5d',
+    'Belton#3929 | Belton | 镜子店大佬 | 5d | live',
+    'Nutellakeks#0252 | Sami | 镜子店大佬 | 5d',
+    'AchillesMele#7288 | Achilles | 镜子店大佬 | 5d',
   ].join('\n');
 }
 

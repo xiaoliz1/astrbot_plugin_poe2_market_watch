@@ -33,6 +33,7 @@ from .models import (
     clean_account_name,
     normalize_account_key,
     normalize_fetched_listing,
+    normalize_sniper_keywords,
     parse_bulk_targets,
     parse_target_line,
 )
@@ -54,13 +55,14 @@ KV_SUBSCRIPTIONS_KEY = "market_watch_subscriptions"
 KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
 KV_USER_SESSIONS_KEY = "market_watch_user_sessions"
 KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
+KV_SNIPER_KEYWORDS_KEY = "market_watch_sniper_keywords"
 
 
 @register(
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.10.1",
+    "1.11.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -74,6 +76,7 @@ class Poe2MarketWatchPlugin(Star):
         self._subscriptions: dict[str, ChatSubscription] = {}
         self._user_sessions: dict[str, dict[str, Any]] = {}
         self._deleted_presets: set[str] = set()
+        self._sniper_keywords: list[str] = []
 
         self._rate_limiter = TradeRateLimiter()
         self._client = Poe2TradeClient(
@@ -94,6 +97,7 @@ class Poe2MarketWatchPlugin(Star):
             subscriptions=self._subscriptions,
             user_sessions=self._user_sessions,
             on_user_session_invalid=self._notify_user_session_invalid,
+            get_sniper_keywords=lambda: list(self._sniper_keywords),
         )
         self._admin_service = MarketAdminService(self)
         self._astrbot_web_api_count = register_astrbot_web_apis(
@@ -174,6 +178,9 @@ class Poe2MarketWatchPlugin(Star):
                         if str(k).strip()
                     }
 
+                saved_sniper = await self.get_kv_data(KV_SNIPER_KEYWORDS_KEY, [])
+                self._sniper_keywords = normalize_sniper_keywords(saved_sniper)
+
                 changed = self._merge_preset_targets_locked()
                 if changed:
                     await self._save_state_locked()
@@ -221,6 +228,9 @@ class Poe2MarketWatchPlugin(Star):
             await self.put_kv_data(KV_USER_SESSIONS_KEY, self._user_sessions)
             await self.put_kv_data(
                 KV_DELETED_PRESETS_KEY, sorted(self._deleted_presets)
+            )
+            await self.put_kv_data(
+                KV_SNIPER_KEYWORDS_KEY, list(self._sniper_keywords)
             )
         except Exception:
             LOGGER.exception("保存 PoE2 市集监控持久化数据失败")

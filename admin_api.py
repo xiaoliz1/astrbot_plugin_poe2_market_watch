@@ -11,8 +11,10 @@ from .models import (
     DEFAULT_GROUP,
     WatchTarget,
     clean_account_name,
+    match_sniper_keywords,
     normalize_account_key,
     normalize_fetched_listing,
+    normalize_sniper_keywords,
     parse_bulk_targets,
 )
 from .poe2_client import (
@@ -123,6 +125,8 @@ class MarketAdminService:
             "seen_count": len(target.seen_ids),
             "recent_count": len(target.recent_listings),
             "total_notified": target.total_notified,
+            "empty_streak": int(target.empty_streak or 0),
+            "is_cold": bool(target.is_cold),
             "last_checked_at": target.last_checked_at,
             "last_listing_at": target.last_listing_at,
             "last_error": target.last_error,
@@ -211,6 +215,8 @@ class MarketAdminService:
             "rate_limit_fetch": self.plugin._rate_limiter.status_summary("fetch"),
             "total_targets": len(targets),
             "enabled_targets": enabled_count,
+            "cold_targets": sum(1 for t in targets if t.enabled and t.is_cold),
+            "sniper_keywords": list(getattr(self.plugin, "_sniper_keywords", []) or []),
             "total_subscriptions": len(subs),
             "total_notified": total_notified,
             "groups": groups,
@@ -538,6 +544,7 @@ class MarketAdminService:
         sort: str = "time_desc",
         min_divine: float = 0.0,
         owner: str = "",
+        sniper_only: bool = False,
         limit: int = 60,
     ) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -559,6 +566,8 @@ class MarketAdminService:
 
         default_region = self.plugin._engine.configured_region()
         rates = self.plugin._engine.current_rates
+        sniper_keywords = list(getattr(self.plugin, "_sniper_keywords", []) or [])
+        sniper_hit_total = 0
         items: list[dict[str, Any]] = []
         async with self.plugin._state_lock:
             for target in self.plugin._targets.values():
@@ -608,6 +617,12 @@ class MarketAdminService:
                         if search_q not in haystack:
                             continue
                     enriched = dict(listing)
+                    sniper_hits = match_sniper_keywords(enriched, sniper_keywords)
+                    if sniper_hits:
+                        sniper_hit_total += 1
+                    if sniper_only and not sniper_hits:
+                        continue
+                    enriched["sniper_hits"] = sniper_hits
                     enriched["target_key"] = target.key
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
@@ -660,7 +675,26 @@ class MarketAdminService:
             "total": len(items),
             "sort": sort_mode,
             "currency": currency_filter,
+            "sniper_keywords": sniper_keywords,
+            "sniper_hit_count": sniper_hit_total,
         }
+
+    async def get_sniper_keywords(self) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        async with self.plugin._state_lock:
+            kws = list(getattr(self.plugin, "_sniper_keywords", []) or [])
+        return {"keywords": kws}
+
+    async def set_sniper_keywords(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        raw = body.get("keywords", "")
+        cleaned = normalize_sniper_keywords(raw)
+        async with self.plugin._state_lock:
+            self.plugin._sniper_keywords = cleaned
+            ok = await self.plugin._save_state_locked()
+        if not ok:
+            raise AdminApiError("保存狙击关键词失败", status_code=500)
+        return {"keywords": cleaned, "count": len(cleaned)}
 
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -1127,6 +1161,8 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                 min_divine = float(q.get("min_divine", "0") or 0)
             except ValueError:
                 min_divine = 0.0
+            sniper_only_raw = str(q.get("sniper_only", "") or "").strip().casefold()
+            sniper_only = sniper_only_raw in {"1", "true", "yes", "on"}
             return _ok(
                 await service.get_feed(
                     group=str(q.get("group", "") or ""),
@@ -1137,6 +1173,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     sort=str(q.get("sort", "time_desc") or "time_desc"),
                     min_divine=min_divine,
                     owner=str(q.get("owner", "") or ""),
+                    sniper_only=sniper_only,
                     limit=limit,
                 )
             )
@@ -1176,6 +1213,18 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         except Exception as exc:
             return _err(exc)
 
+    async def api_sniper_get():
+        try:
+            return _ok(await service.get_sniper_keywords())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_sniper_set():
+        try:
+            return _ok(await service.set_sniper_keywords(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
     routes: list[tuple[str, Any, list[str], str]] = [
         (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
         (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
@@ -1196,6 +1245,8 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         (f"/{PLUGIN_NAME}/subscriptions/edit", api_subscriptions_edit, ["POST"], "编辑 QQ 群订阅"),
         (f"/{PLUGIN_NAME}/subscriptions/delete", api_subscriptions_delete, ["POST"], "删除 QQ 群订阅"),
         (f"/{PLUGIN_NAME}/subscriptions/test", api_subscriptions_test, ["POST"], "测试 QQ 群推送"),
+        (f"/{PLUGIN_NAME}/sniper", api_sniper_get, ["GET"], "获取关键词狙击列表"),
+        (f"/{PLUGIN_NAME}/sniper/set", api_sniper_set, ["POST"], "保存关键词狙击列表"),
     ]
 
     for route, handler, methods, desc in routes:

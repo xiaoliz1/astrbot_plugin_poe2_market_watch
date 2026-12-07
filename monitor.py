@@ -14,12 +14,14 @@ from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import format_listing_notification
 from .localization import ExchangeRates, canonical_currency
 from .models import (
+    COLD_STREAK_THRESHOLD,
     KNOWN_PRICES_LIMIT,
     RECENT_LISTINGS_LIMIT,
     SEEN_IDS_LIMIT,
     ChatSubscription,
     WatchTarget,
     listing_meets_threshold,
+    match_sniper_keywords,
     normalize_fetched_listing,
 )
 from .poe2_client import (
@@ -39,10 +41,12 @@ SendNoticeCallback = Callable[[str, str, list[str], bytes | None, str], Awaitabl
 PersistStateCallback = Callable[[], Awaitable[bool]]
 ConfigGetter = Callable[[str, Any], Any]
 SessionInvalidNotifyCallback = Callable[[str, str], Awaitable[Any]]
+SniperKeywordsGetter = Callable[[], list[str]]
 
 MAX_NEW_FETCH_PER_CYCLE = 20
 LIVE_MAX_HARD_CAP = 18
 PRICE_DROP_CHECK_INTERVAL_SECONDS = 300.0
+COLD_RECHECK_SECONDS = 600.0
 
 
 class MarketMonitorEngine:
@@ -60,6 +64,7 @@ class MarketMonitorEngine:
         subscriptions: dict[str, ChatSubscription],
         user_sessions: dict[str, dict[str, Any]] | None = None,
         on_user_session_invalid: SessionInvalidNotifyCallback | None = None,
+        get_sniper_keywords: SniperKeywordsGetter | None = None,
     ) -> None:
         self.client = client
         self._get_config = get_config
@@ -72,6 +77,7 @@ class MarketMonitorEngine:
             user_sessions if user_sessions is not None else {}
         )
         self._on_user_session_invalid = on_user_session_invalid
+        self._get_sniper_keywords = get_sniper_keywords
 
         self._poll_task: asyncio.Task[None] | None = None
         self._live_tasks: dict[str, asyncio.Task[None]] = {}
@@ -474,16 +480,29 @@ class MarketMonitorEngine:
                 await asyncio.sleep(15.0)
 
     async def _select_poll_queue(self) -> list[str]:
-        """Order enabled targets oldest-checked first so new targets initialize fast."""
+        """Order enabled targets oldest-checked first while throttling cold 0-listing accounts."""
+        now = datetime.now().astimezone()
         async with self._state_lock:
             candidates = [
                 t
                 for t in self.targets.values()
                 if t.enabled and t.key not in self._active_live_keys
             ]
+        due: list[WatchTarget] = []
+        for t in candidates:
+            if t.is_cold and t.last_checked_at:
+                try:
+                    last_dt = datetime.fromisoformat(t.last_checked_at)
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.astimezone()
+                    if (now - last_dt).total_seconds() < COLD_RECHECK_SECONDS:
+                        continue
+                except ValueError:
+                    pass
+            due.append(t)
         # Never-checked targets first, then oldest last_checked_at.
-        candidates.sort(key=lambda t: (t.last_checked_at is not None, t.last_checked_at or ""))
-        return [t.key for t in candidates]
+        due.sort(key=lambda t: (t.last_checked_at is not None, t.last_checked_at or ""))
+        return [t.key for t in due]
 
     async def _stop_all_live_workers(self) -> None:
         if not self._live_tasks:
@@ -888,7 +907,10 @@ class MarketMonitorEngine:
                         )
                         return query_id
                 await self._record_target_checked(
-                    target_key, scoped_league=scoped_league, query_id=query_id
+                    target_key,
+                    scoped_league=scoped_league,
+                    query_id=query_id,
+                    has_items=bool(item_ids),
                 )
                 return query_id
 
@@ -951,7 +973,12 @@ class MarketMonitorEngine:
             await self._persist_state()
 
     async def _record_target_checked(
-        self, target_key: str, *, scoped_league: str, query_id: str
+        self,
+        target_key: str,
+        *,
+        scoped_league: str,
+        query_id: str,
+        has_items: bool = True,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         async with self._state_lock:
@@ -963,6 +990,12 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            if has_items:
+                target.empty_streak = 0
+            else:
+                target.empty_streak = min(999, int(target.empty_streak or 0) + 1)
+                if target.empty_streak >= COLD_STREAK_THRESHOLD:
+                    target.recent_listings = []
             await self._persist_state()
 
     async def _process_seen_price_updates(
@@ -990,6 +1023,7 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            target.empty_streak = 0
 
             normalized: list[dict[str, Any]] = []
             for entry in raw_entries:
@@ -1111,6 +1145,7 @@ class MarketMonitorEngine:
             target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            target.empty_streak = 0 if item_ids else 1
             normalized_samples = [
                 item
                 for entry in sample_entries
@@ -1168,6 +1203,10 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            if all_current_ids or raw_new_entries:
+                target.empty_streak = 0
+            else:
+                target.empty_streak = min(999, int(target.empty_streak or 0) + 1)
 
             existing_seen = set(target.seen_ids)
             price_drop_enabled = self._bool_cfg("price_drop_alert_enabled", True)
@@ -1271,17 +1310,24 @@ class MarketMonitorEngine:
 
         # Apply target-level & global default price filters first.
         global_min_div = self._float_cfg("default_min_price_divine", 0.0)
-        target_filtered = [
-            item
-            for item in items
+        sniper_keywords = (
+            list(self._get_sniper_keywords())
+            if callable(self._get_sniper_keywords)
+            else []
+        )
+        target_filtered: list[dict[str, Any]] = []
+        for item in items:
             if listing_meets_threshold(
                 item,
                 target_snapshot.min_price_amount,
                 target_snapshot.min_price_currency,
                 rates,
-            )
-            and listing_meets_threshold(item, global_min_div, "divine", rates)
-        ]
+            ) and listing_meets_threshold(item, global_min_div, "divine", rates):
+                enriched_item = dict(item)
+                hits = match_sniper_keywords(enriched_item, sniper_keywords)
+                if hits:
+                    enriched_item["sniper_hits"] = hits
+                target_filtered.append(enriched_item)
         if not target_filtered:
             return
 
@@ -1342,12 +1388,23 @@ class MarketMonitorEngine:
 
             card_png: bytes | None = None
             srv_lbl = region_label(region)
+            all_chat_hits = list(
+                dict.fromkeys(
+                    h
+                    for it in chat_items
+                    for h in (it.get("sniper_hits") or [])
+                )
+            )
             if card_enabled and resolved_font:
                 if source_mode == "price_drop":
-                    mode_label = "降价捡漏"
+                    mode_label = "狙击·降价" if all_chat_hits else "降价捡漏"
                     subtitle = f"{srv_lbl} · 赛季：{league}  ·  降价提醒 {len(chat_items)} 件物品"
                 else:
-                    mode_label = "实时推送" if source_mode == "live" else "自动轮询"
+                    mode_label = (
+                        "狙击命中"
+                        if all_chat_hits
+                        else ("实时推送" if source_mode == "live" else "自动轮询")
+                    )
                     subtitle = f"{srv_lbl} · 赛季：{league}  ·  新上架 {len(chat_items)} 件物品"
                 try:
                     card_png = await asyncio.to_thread(
@@ -1374,7 +1431,12 @@ class MarketMonitorEngine:
                     str(visible_items[0].get("query_id") or target_snapshot.last_query_id),
                     region=str(visible_items[0].get("region") or region),
                 )
-                caption = f"🔗 市集直达：{trade_url}" if trade_url else ""
+                cap_parts: list[str] = []
+                if all_chat_hits:
+                    cap_parts.append(f"🎯 狙击命中：{' / '.join(all_chat_hits[:5])}")
+                if trade_url:
+                    cap_parts.append(f"🔗 市集直达：{trade_url}")
+                caption = "\n".join(cap_parts)
                 send_text = caption or fallback_text
                 image_urls: list[str] = []
             else:

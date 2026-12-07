@@ -134,6 +134,8 @@ class MarketWatchWebServer:
 
         app.router.add_get("/api/feed", self.handle_feed)
         app.router.add_post("/api/lookup", self.handle_lookup)
+        app.router.add_get("/api/sniper", self.handle_get_sniper)
+        app.router.add_post("/api/sniper/set", self.handle_set_sniper)
 
         app.router.add_get("/api/subscriptions", self.handle_list_subscriptions)
         app.router.add_post("/api/subscriptions/edit", self.handle_edit_subscription)
@@ -303,6 +305,12 @@ class MarketWatchWebServer:
             min_divine = float(request.query.get("min_divine", "0") or 0)
         except ValueError:
             min_divine = 0.0
+        sniper_only = str(request.query.get("sniper_only", "") or "").strip().casefold() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
         return self._ok(
             await self.service.get_feed(
                 group=request.query.get("group", ""),
@@ -313,9 +321,16 @@ class MarketWatchWebServer:
                 sort=request.query.get("sort", "time_desc"),
                 min_divine=min_divine,
                 owner=request.query.get("owner", ""),
+                sniper_only=sniper_only,
                 limit=limit,
             )
         )
+
+    async def handle_get_sniper(self, _request: web.Request) -> web.Response:
+        return self._ok(await self.service.get_sniper_keywords())
+
+    async def handle_set_sniper(self, request: web.Request) -> web.Response:
+        return self._ok(await self.service.set_sniper_keywords(await self._read_json(request)))
 
     async def handle_lookup(self, request: web.Request) -> web.Response:
         return self._ok(await self.service.lookup_account(await self._read_json(request)))

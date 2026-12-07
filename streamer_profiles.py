@@ -75,7 +75,19 @@ KNOWN_STREAMER_PROFILES: dict[str, tuple[str, str]] = {
     ),
     "christophermoltisanti#0302": (
         "https://www.twitch.tv/787prada",
-        "787prada｜The Settle Shop PoE2 镜子店挂名主力制作者",
+        "787prada｜The Settle Shop PoE2 镜子店挂名主力（Abyssal Lich 飞矛等镜子装）",
+    ),
+    "singleton#9720": (
+        "https://thesettle.shop/poe2",
+        "The Settle Shop PoE2 镜子店挂名（+1全法术70%品质裂隙戒指）",
+    ),
+    "jenebu#4995": (
+        "https://forbiddentrove.com/poe2",
+        "TFT Mirror Shop 官方统一镜子托管/接单主号（@Il_Nam）",
+    ),
+    "marcarrian#4714": (
+        "https://forbiddentrove.com/poe2",
+        "TFT PoE2 镜子店挂名大佬（12件镜子装：箭袋/法杖/项链/戒指/权杖）",
     ),
     "poogf02#7956": (
         "https://www.twitch.tv/poogf01",
@@ -267,6 +279,11 @@ _ALIAS_TO_ACCOUNT: dict[str, str] = {
     "elektropoe": "elektrolight#5040",
     "zahduk": "zahduk#0615",
     "787prada": "christophermoltisanti#0302",
+    "singleton": "singleton#9720",
+    "jenebu": "jenebu#4995",
+    "tft": "jenebu#4995",
+    "tft总店": "jenebu#4995",
+    "marcarrian": "marcarrian#4714",
     "老匹": "poogf02#7956",
     "老匹poogf": "poogf02#7956",
     "poogf": "poogf02#7956",

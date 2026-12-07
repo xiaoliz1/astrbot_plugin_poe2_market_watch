@@ -671,6 +671,28 @@ def render_market_card_png(
                 radius=5,
             )
             mx += dw + 8
+        sniper_hits = item.get("sniper_hits") or []
+        if sniper_hits:
+            sniper_lbl = "狙击: " + "/".join(str(x) for x in sniper_hits[:2])
+            if len(sniper_hits) > 2:
+                sniper_lbl += f"+{len(sniper_hits) - 2}"
+            max_sw = max(84, px0 - mx - 14)
+            while len(sniper_lbl) > 5 and _text_width(draw, sniper_lbl, font_mod_tag) + 18 > max_sw:
+                sniper_lbl = sniper_lbl[:-2] + "…"
+            sw, _ = _draw_pill(
+                draw,
+                mx,
+                meta_y,
+                sniper_lbl,
+                font_mod_tag,
+                bg=(74, 26, 32),
+                fg=(255, 206, 102),
+                border=(214, 92, 74),
+                pad_x=8,
+                pad_y=2,
+                radius=5,
+            )
+            mx += sw + 8
 
         method = str(item.get("method") or "市集上架")
         when = format_listing_time(item.get("indexed"))

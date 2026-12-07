@@ -23,6 +23,7 @@ from .streamer_profiles import normalize_twitch_url
 SEEN_IDS_LIMIT = 2000
 RECENT_LISTINGS_LIMIT = 20
 KNOWN_PRICES_LIMIT = 400
+COLD_STREAK_THRESHOLD = 3
 DEFAULT_GROUP = "默认分组"
 
 
@@ -65,6 +66,12 @@ class WatchTarget:
     last_listing_at: str | None = None
     last_error: str | None = None
     total_notified: int = 0
+    empty_streak: int = 0
+
+    @property
+    def is_cold(self) -> bool:
+        """True when consecutive empty polls reached threshold and cache has no active items."""
+        return int(self.empty_streak or 0) >= COLD_STREAK_THRESHOLD and not self.recent_listings
 
     @property
     def key(self) -> str:
@@ -84,6 +91,7 @@ class WatchTarget:
         self.known_prices = {}
         self.last_query_id = ""
         self.last_error = None
+        self.empty_streak = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -110,6 +118,7 @@ class WatchTarget:
             "last_listing_at": self.last_listing_at,
             "last_error": self.last_error,
             "total_notified": int(self.total_notified or 0),
+            "empty_streak": int(self.empty_streak or 0),
         }
 
     @classmethod
@@ -173,6 +182,7 @@ class WatchTarget:
             else None,
             last_error=str(payload["last_error"]) if payload.get("last_error") else None,
             total_notified=int(payload.get("total_notified", 0) or 0),
+            empty_streak=max(0, int(payload.get("empty_streak", 0) or 0)),
         )
 
 
@@ -495,3 +505,53 @@ def parse_bulk_targets(text: str, *, from_preset: bool = False) -> list[WatchTar
         if target is not None:
             results[target.key] = target
     return list(results.values())
+
+
+def normalize_sniper_keywords(raw: Any) -> list[str]:
+    """Normalize a list or delimited string of item/mod sniper keywords."""
+    parts: list[str] = []
+    if isinstance(raw, str):
+        parts = re.split(r"[\r\n,，、;；|]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if isinstance(item, str):
+                parts.extend(re.split(r"[\r\n,，、;；|]+", item))
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for part in parts:
+        kw = " ".join(part.strip().split())[:40]
+        if not kw:
+            continue
+        low = kw.casefold()
+        if low in seen:
+            continue
+        seen.add(low)
+        cleaned.append(kw)
+        if len(cleaned) >= 60:
+            break
+    return cleaned
+
+
+def match_sniper_keywords(
+    listing: dict[str, Any], keywords: list[str] | tuple[str, ...]
+) -> list[str]:
+    """Return all sniper keywords matched against listing name, base type, rarity, or mods."""
+    if not keywords or not isinstance(listing, dict):
+        return []
+    haystack = " ".join(
+        [
+            str(listing.get("item_name", "") or ""),
+            str(listing.get("raw_name", "") or ""),
+            str(listing.get("raw_type", "") or ""),
+            str(listing.get("rarity_zh", "") or ""),
+            " ".join(str(m) for m in (listing.get("mods") or [])),
+        ]
+    ).casefold()
+    if not haystack.strip():
+        return []
+    hits: list[str] = []
+    for kw in keywords:
+        token = str(kw or "").strip()
+        if token and token.casefold() in haystack:
+            hits.append(token)
+    return hits
