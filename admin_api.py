@@ -42,7 +42,10 @@ class MarketAdminService:
         self.plugin = plugin
 
     def _serialize_target(
-        self, target: WatchTarget, active_live: set[str]
+        self,
+        target: WatchTarget,
+        active_live: set[str],
+        subscriptions: list[ChatSubscription] | None = None,
     ) -> dict[str, Any]:
         league = target.league_name
         if ":" in league and league.split(":", 1)[0] in {"cn", "international"}:
@@ -50,6 +53,43 @@ class MarketAdminService:
         region = self.plugin._engine.configured_region()
         if target.recent_listings:
             region = str(target.recent_listings[0].get("region") or region)
+
+        subs_list = (
+            subscriptions
+            if subscriptions is not None
+            else list(self.plugin._subscriptions.values())
+        )
+        matched_subs: list[dict[str, Any]] = []
+        has_admin_sub = False
+        has_other_sub = False
+        for sub in subs_list:
+            if not sub.matches_target(target):
+                continue
+            if sub.subscribe_all:
+                match_type = "all"
+            elif target.key in {normalize_account_key(a) for a in sub.accounts}:
+                match_type = "account"
+            else:
+                match_type = "group"
+            if sub.owner_is_admin:
+                has_admin_sub = True
+            else:
+                has_other_sub = True
+            matched_subs.append(
+                {
+                    "umo": sub.umo,
+                    "label": sub.display_label,
+                    "owner_name": sub.owner_name,
+                    "owner_is_admin": bool(sub.owner_is_admin),
+                    "chat_type": sub.inferred_chat_type,
+                    "match_type": match_type,
+                }
+            )
+
+        owner_name = target.owner_name or ("管理员" if target.owner_is_admin else "群友")
+        owner_label = (
+            "⭐ 我的 / 管理员" if target.owner_is_admin else f"👤 {owner_name}"
+        )
         return {
             "key": target.key,
             "account": target.account,
@@ -61,6 +101,14 @@ class MarketAdminService:
             "enabled": target.enabled,
             "min_price_amount": target.min_price_amount,
             "min_price_currency": target.min_price_currency,
+            "owner_id": target.owner_id,
+            "owner_name": owner_name,
+            "owner_is_admin": bool(target.owner_is_admin),
+            "owner_label": owner_label,
+            "subscribers": matched_subs,
+            "subscriber_count": len(matched_subs),
+            "my_subscribed": bool(target.owner_is_admin or has_admin_sub),
+            "other_subscribed": bool((not target.owner_is_admin) or has_other_sub),
             "baseline_ready": target.baseline_ready,
             "seen_count": len(target.seen_ids),
             "recent_count": len(target.recent_listings),
@@ -194,11 +242,17 @@ class MarketAdminService:
         await self.plugin._ensure_state_loaded()
         active_live = self.plugin._engine.active_live_keys
         async with self.plugin._state_lock:
+            subs = list(self.plugin._subscriptions.values())
             return [
-                self._serialize_target(t, active_live)
+                self._serialize_target(t, active_live, subs)
                 for t in sorted(
                     self.plugin._targets.values(),
-                    key=lambda x: (x.group, (x.alias or x.account).casefold()),
+                    key=lambda x: (
+                        not x.owner_is_admin,
+                        x.owner_name.casefold(),
+                        x.group,
+                        (x.alias or x.account).casefold(),
+                    ),
                 )
             ]
 
@@ -222,6 +276,13 @@ class MarketAdminService:
         min_cur = canonical_currency(str(body.get("min_price_currency", "divine")))
         if min_cur not in {"divine", "exalted", "chaos"}:
             min_cur = "divine"
+        owner_is_admin = bool(body.get("owner_is_admin", True))
+        owner_name = str(body.get("owner_name", "") or "").strip()[:40]
+        if not owner_name:
+            owner_name = "管理员" if owner_is_admin else "群友"
+        owner_id = str(body.get("owner_id", "") or "").strip()[:80] or (
+            "admin" if owner_is_admin else f"other:{owner_name}"
+        )
 
         key = normalize_account_key(account)
         async with self.plugin._state_lock:
@@ -236,6 +297,12 @@ class MarketAdminService:
                 existed.min_price_amount = min_amt
                 existed.min_price_currency = min_cur
                 existed.from_preset = False
+                if "owner_is_admin" in body:
+                    existed.owner_is_admin = owner_is_admin
+                if "owner_name" in body:
+                    existed.owner_name = owner_name
+                if "owner_id" in body:
+                    existed.owner_id = owner_id
                 saved_target = copy.deepcopy(existed)
             else:
                 target = WatchTarget(
@@ -246,15 +313,21 @@ class MarketAdminService:
                     enabled=enabled,
                     min_price_amount=min_amt,
                     min_price_currency=min_cur,
+                    owner_id=owner_id,
+                    owner_name=owner_name,
+                    owner_is_admin=owner_is_admin,
                 )
                 self.plugin._targets[key] = target
                 saved_target = copy.deepcopy(target)
+            subs = list(self.plugin._subscriptions.values())
             ok = await self.plugin._save_state_locked()
 
         if not ok:
             raise AdminApiError("持久化保存失败", status_code=500)
         self.plugin._engine.trigger_reconcile()
-        return self._serialize_target(saved_target, self.plugin._engine.active_live_keys)
+        return self._serialize_target(
+            saved_target, self.plugin._engine.active_live_keys, subs
+        )
 
     async def bulk_targets(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -263,11 +336,20 @@ class MarketAdminService:
         if not parsed:
             raise AdminApiError("未解析到有效的账号行", status_code=400)
 
+        owner_is_admin = bool(body.get("owner_is_admin", True))
+        owner_name = str(body.get("owner_name", "") or "").strip()[:40] or (
+            "管理员" if owner_is_admin else "群友"
+        )
+        owner_id = "admin" if owner_is_admin else f"other:{owner_name}"
+
         added = 0
         updated = 0
         async with self.plugin._state_lock:
             for item in parsed:
                 self.plugin._deleted_presets.discard(item.key)
+                item.owner_id = owner_id
+                item.owner_name = owner_name
+                item.owner_is_admin = owner_is_admin
                 existed = self.plugin._targets.get(item.key)
                 if existed is None:
                     self.plugin._targets[item.key] = item
@@ -321,14 +403,28 @@ class MarketAdminService:
                 cur = canonical_currency(str(body["min_price_currency"]))
                 if cur in {"divine", "exalted", "chaos"}:
                     target.min_price_currency = cur
+            if "owner_is_admin" in body:
+                target.owner_is_admin = bool(body["owner_is_admin"])
+                if target.owner_is_admin and not str(body.get("owner_name", "") or "").strip():
+                    target.owner_name = "管理员"
+                    target.owner_id = "admin"
+            if "owner_name" in body:
+                oname = str(body["owner_name"] or "").strip()[:40]
+                if oname:
+                    target.owner_name = oname
+                    if not target.owner_is_admin:
+                        target.owner_id = f"other:{oname}"
             target.from_preset = False
             snapshot = copy.deepcopy(target)
+            subs = list(self.plugin._subscriptions.values())
             ok = await self.plugin._save_state_locked()
 
         if not ok:
             raise AdminApiError("保存失败", status_code=500)
         self.plugin._engine.trigger_reconcile()
-        return self._serialize_target(snapshot, self.plugin._engine.active_live_keys)
+        return self._serialize_target(
+            snapshot, self.plugin._engine.active_live_keys, subs
+        )
 
     async def delete_target(self, key_raw: str) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -413,6 +509,7 @@ class MarketAdminService:
         currency: str = "",
         sort: str = "time_desc",
         min_divine: float = 0.0,
+        owner: str = "",
         limit: int = 60,
     ) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -420,6 +517,8 @@ class MarketAdminService:
         account_filter = normalize_account_key(account)
         rarity_filter = str(rarity or "").strip().casefold()
         search_q = str(q or "").strip().casefold()
+        owner_filter = str(owner or "").strip()
+        owner_low = owner_filter.casefold()
         currency_filter = canonical_currency(currency) if str(currency or "").strip() else ""
         sort_mode = str(sort or "time_desc").strip().lower()
         if sort_mode not in {"time_desc", "time_asc", "price_desc", "price_asc"}:
@@ -435,6 +534,17 @@ class MarketAdminService:
         items: list[dict[str, Any]] = []
         async with self.plugin._state_lock:
             for target in self.plugin._targets.values():
+                if owner_low == "mine" and not target.owner_is_admin:
+                    continue
+                if owner_low == "others" and target.owner_is_admin:
+                    continue
+                if (
+                    owner_filter
+                    and owner_low not in {"mine", "others"}
+                    and target.owner_id != owner_filter
+                    and target.owner_name.casefold() != owner_low
+                ):
+                    continue
                 if group_filter and target.group.casefold() != group_filter:
                     continue
                 if account_filter and target.key != account_filter:
@@ -583,12 +693,15 @@ class MarketAdminService:
     async def list_subscriptions(self) -> list[dict[str, Any]]:
         await self.plugin._ensure_state_loaded()
         async with self.plugin._state_lock:
-            return [
-                s.to_dict()
-                for s in sorted(
-                    self.plugin._subscriptions.values(), key=lambda x: x.umo
-                )
-            ]
+            results: list[dict[str, Any]] = []
+            for s in sorted(
+                self.plugin._subscriptions.values(),
+                key=lambda x: (not x.owner_is_admin, x.umo),
+            ):
+                row = s.to_dict()
+                row["label"] = s.display_label
+                results.append(row)
+            return results
 
     async def edit_subscription(self, umo_raw: str, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -779,6 +892,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     currency=str(q.get("currency", "") or ""),
                     sort=str(q.get("sort", "time_desc") or "time_desc"),
                     min_divine=min_divine,
+                    owner=str(q.get("owner", "") or ""),
                     limit=limit,
                 )
             )

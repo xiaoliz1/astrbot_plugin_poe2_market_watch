@@ -1495,5 +1495,129 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             await plugin.terminate()
 
 
+    async def test_target_owner_and_subscriber_categorization(self) -> None:
+        ctx = Context()
+        cfg = AstrBotConfig(
+            {
+                "monitor_enabled": False,
+                "require_user_session": False,
+            }
+        )
+        plugin = Poe2MarketWatchPlugin(ctx, cfg)
+        try:
+            await plugin._ensure_state_loaded()
+
+            async def run_cmd(coro_gen) -> str:
+                out = []
+                async for item in coro_gen:
+                    out.append(str(item))
+                return "\n".join(out)
+
+            # Admin adds Belton
+            await run_cmd(
+                plugin.cmd_add_target(
+                    AstrMessageEvent(
+                        "/市集添加 Belton#3929 Belton 做装大佬 5d",
+                        is_admin=True,
+                        sender_id="1001",
+                        sender_name="我",
+                    )
+                )
+            )
+            # Non-admin friend adds FriendSeller
+            await run_cmd(
+                plugin.cmd_add_target(
+                    AstrMessageEvent(
+                        "/市集添加 FriendSeller#8888 朋友商人 热门主播 1d",
+                        is_admin=False,
+                        sender_id="2002",
+                        sender_name="阿明",
+                    )
+                )
+            )
+            # Admin subscribes privately to Belton; Friend subscribes in group to FriendSeller
+            await run_cmd(
+                plugin.cmd_subscribe(
+                    AstrMessageEvent(
+                        "/市集订阅 Belton",
+                        umo="qq:FriendMessage:1001",
+                        is_admin=True,
+                        is_private=True,
+                        sender_id="1001",
+                        sender_name="我",
+                    )
+                )
+            )
+            await run_cmd(
+                plugin.cmd_subscribe(
+                    AstrMessageEvent(
+                        "/市集订阅 朋友商人",
+                        umo="qq:GroupMessage:9001",
+                        is_admin=False,
+                        is_private=False,
+                        sender_id="2002",
+                        sender_name="阿明",
+                    )
+                )
+            )
+
+            # QQ /市集列表 splits Admin vs Others into two sections
+            full_list = await run_cmd(plugin.cmd_list_targets(AstrMessageEvent("/市集列表")))
+            self.assertIn("我的 / 管理员名单", full_list)
+            self.assertIn("其他群友名单", full_list)
+            self.assertIn("阿明", full_list)
+
+            # /市集列表 我的 vs /市集列表 他人
+            mine_list = await run_cmd(
+                plugin.cmd_list_targets(
+                    AstrMessageEvent(
+                        "/市集列表 我的",
+                        is_admin=True,
+                        sender_id="1001",
+                        sender_name="我",
+                    )
+                )
+            )
+            self.assertIn("Belton#3929", mine_list)
+            self.assertNotIn("FriendSeller#8888", mine_list)
+
+            others_list = await run_cmd(
+                plugin.cmd_list_targets(
+                    AstrMessageEvent(
+                        "/市集列表 他人",
+                        is_admin=True,
+                        sender_id="1001",
+                        sender_name="我",
+                    )
+                )
+            )
+            self.assertIn("FriendSeller#8888", others_list)
+            self.assertNotIn("Belton#3929", others_list)
+
+            # Web Admin API list_targets exposes owner_is_admin + subscribers
+            targets_api = await plugin._admin_service.list_targets()
+            by_key = {row["key"]: row for row in targets_api}
+            self.assertTrue(by_key["belton#3929"]["owner_is_admin"])
+            self.assertTrue(by_key["belton#3929"]["my_subscribed"])
+            self.assertFalse(by_key["friendseller#8888"]["owner_is_admin"])
+            self.assertEqual(by_key["friendseller#8888"]["owner_name"], "阿明")
+            self.assertTrue(by_key["friendseller#8888"]["other_subscribed"])
+            self.assertEqual(by_key["friendseller#8888"]["subscriber_count"], 1)
+
+            # Feed owner filter separates mine vs others
+            plugin._targets["belton#3929"].recent_listings = [
+                {"id": "a1", "item_name": "猎首", "indexed": "2026-12-07T10:00:00Z"}
+            ]
+            plugin._targets["friendseller#8888"].recent_listings = [
+                {"id": "b1", "item_name": "蓝玉", "indexed": "2026-12-07T11:00:00Z"}
+            ]
+            mine_feed = await plugin._admin_service.get_feed(owner="mine")
+            others_feed = await plugin._admin_service.get_feed(owner="others")
+            self.assertEqual([x["id"] for x in mine_feed["items"]], ["a1"])
+            self.assertEqual([x["id"] for x in others_feed["items"]], ["b1"])
+        finally:
+            await plugin.terminate()
+
+
 if __name__ == "__main__":
     unittest.main()

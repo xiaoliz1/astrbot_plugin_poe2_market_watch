@@ -294,6 +294,7 @@ class MarketWatchWebServer:
                 currency=request.query.get("currency", ""),
                 sort=request.query.get("sort", "time_desc"),
                 min_divine=min_divine,
+                owner=request.query.get("owner", ""),
                 limit=limit,
             )
         )

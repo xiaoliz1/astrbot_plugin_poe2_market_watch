@@ -164,14 +164,19 @@ def format_target_list(
     *,
     active_live_keys: set[str],
     group_filter: str = "",
+    owner_mode: str = "",
 ) -> str:
-    """Format monitored players grouped by category."""
+    """Format monitored players grouped by category (with owner separation)."""
     filtered = targets
     if group_filter:
         gf = group_filter.casefold()
         filtered = [t for t in targets if t.group.casefold() == gf]
 
     if not filtered:
+        if owner_mode == "mine":
+            return "你当前还没有添加或单独订阅任何监控目标。"
+        if owner_mode == "others":
+            return "当前没有其他群友添加的监控目标。"
         if group_filter:
             return f"分组「{group_filter}」下暂无监控目标。"
         return (
@@ -180,31 +185,52 @@ def format_target_list(
             "或使用 /市集批量添加 一次性导入多人。"
         )
 
-    grouped: dict[str, list[WatchTarget]] = {}
-    for target in filtered:
-        grouped.setdefault(target.group, []).append(target)
+    title_suffix = (
+        "（仅我的）"
+        if owner_mode == "mine"
+        else ("（仅其他群友）" if owner_mode == "others" else "")
+    )
+    lines = [f"👀 PoE2 市集监控名单{title_suffix}（共 {len(filtered)} 人）："]
 
-    lines = [f"👀 PoE2 市集监控名单（共 {len(filtered)} 人）："]
-    for group_name in sorted(grouped.keys()):
-        lines.append(f"\n【{group_name}】（{len(grouped[group_name])}人）")
-        for t in sorted(grouped[group_name], key=lambda x: (x.alias or x.account).casefold()):
-            if not t.enabled:
-                mode_tag = "⏸暂停"
-            elif t.key in active_live_keys:
-                mode_tag = "⚡实时在线"
-            elif t.live:
-                mode_tag = "⚡实时(轮询兜底)"
-            else:
-                mode_tag = "🔄轮询"
-            price_tag = (
-                f"｜门槛 {format_threshold_zh(t.min_price_amount, t.min_price_currency)}"
-                if t.min_price_amount > 0
-                else ""
-            )
-            err_tag = f"｜⚠ {t.last_error[:30]}" if t.last_error else ""
-            lines.append(
-                f"- {t.display_name} [{mode_tag}]{price_tag}｜已推送 {t.total_notified} 件{err_tag}"
-            )
+    def _render_section(section_title: str, section_items: list[WatchTarget]) -> None:
+        if section_title:
+            lines.append(f"\n══ {section_title}（{len(section_items)}人） ══")
+        grouped: dict[str, list[WatchTarget]] = {}
+        for target in section_items:
+            grouped.setdefault(target.group, []).append(target)
+        for group_name in sorted(grouped.keys()):
+            lines.append(f"【{group_name}】（{len(grouped[group_name])}人）")
+            for t in sorted(grouped[group_name], key=lambda x: (x.alias or x.account).casefold()):
+                if not t.enabled:
+                    mode_tag = "⏸暂停"
+                elif t.key in active_live_keys:
+                    mode_tag = "⚡实时在线"
+                elif t.live:
+                    mode_tag = "⚡实时(轮询兜底)"
+                else:
+                    mode_tag = "🔄轮询"
+                price_tag = (
+                    f"｜门槛 {format_threshold_zh(t.min_price_amount, t.min_price_currency)}"
+                    if t.min_price_amount > 0
+                    else ""
+                )
+                owner_tag = (
+                    f"｜👤{t.owner_name}"
+                    if (not t.owner_is_admin and t.owner_name)
+                    else ""
+                )
+                err_tag = f"｜⚠ {t.last_error[:30]}" if t.last_error else ""
+                lines.append(
+                    f"- {t.display_name} [{mode_tag}]{owner_tag}{price_tag}｜已推送 {t.total_notified} 件{err_tag}"
+                )
+
+    admin_items = [t for t in filtered if t.owner_is_admin]
+    other_items = [t for t in filtered if not t.owner_is_admin]
+    if not owner_mode and admin_items and other_items:
+        _render_section("⭐ 我的 / 管理员名单", admin_items)
+        _render_section("👥 其他群友名单", other_items)
+    else:
+        _render_section("", filtered)
     return "\n".join(lines)
 
 

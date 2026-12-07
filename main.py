@@ -60,7 +60,7 @@ KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.7.2",
+    "1.8.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -457,6 +457,16 @@ class Poe2MarketWatchPlugin(Star):
             return ""
         return stripped[first_ws:].strip()
 
+    @staticmethod
+    def _is_event_admin(event: AstrMessageEvent) -> bool:
+        fn = getattr(event, "is_admin", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:
+                return False
+        return False
+
     def _can_manage(self, event: AstrMessageEvent) -> bool:
         admin_only = self._get_config("admin_only_manage", False)
         if isinstance(admin_only, str):
@@ -544,6 +554,13 @@ class Poe2MarketWatchPlugin(Star):
             )
             return
 
+        is_admin_sender = self._is_event_admin(event)
+        sender_key = self._user_key(event)
+        sender_name = self._sender_name(event)
+        target.owner_id = sender_key
+        target.owner_name = sender_name
+        target.owner_is_admin = is_admin_sender
+
         async with self._state_lock:
             self._deleted_presets.discard(target.key)
             existed = self._targets.get(target.key)
@@ -555,6 +572,10 @@ class Poe2MarketWatchPlugin(Star):
                 existed.min_price_currency = target.min_price_currency
                 existed.enabled = True
                 existed.from_preset = False
+                if not existed.owner_id:
+                    existed.owner_id = sender_key
+                    existed.owner_name = sender_name
+                    existed.owner_is_admin = is_admin_sender
                 saved_target = copy.deepcopy(existed)
                 action = "已更新"
             else:
@@ -602,11 +623,18 @@ class Poe2MarketWatchPlugin(Star):
             )
             return
 
+        is_admin_sender = self._is_event_admin(event)
+        sender_key = self._user_key(event)
+        sender_name = self._sender_name(event)
+
         added = 0
         updated = 0
         async with self._state_lock:
             for item in parsed:
                 self._deleted_presets.discard(item.key)
+                item.owner_id = sender_key
+                item.owner_name = sender_name
+                item.owner_is_admin = is_admin_sender
                 existed = self._targets.get(item.key)
                 if existed is None:
                     self._targets[item.key] = item
@@ -622,6 +650,10 @@ class Poe2MarketWatchPlugin(Star):
                         existed.min_price_currency = item.min_price_currency
                     existed.enabled = True
                     existed.from_preset = False
+                    if not existed.owner_id:
+                        existed.owner_id = sender_key
+                        existed.owner_name = sender_name
+                        existed.owner_is_admin = is_admin_sender
                     updated += 1
             total = len(self._targets)
             ok = await self._save_state_locked()
@@ -737,18 +769,56 @@ class Poe2MarketWatchPlugin(Star):
 
     @filter.command("市集列表")
     async def cmd_list_targets(self, event: AstrMessageEvent):
-        """查看当前全部（或指定分组）监控目标。"""
+        """查看当前全部（或指定分组/我的/他人）监控目标。"""
         await self._ensure_state_loaded()
-        group_filter = self._command_argument(event)
+        arg = self._command_argument(event)
+        owner_mode = ""
+        group_filter = arg
+        low = arg.strip().casefold()
+        if low in {"mine", "my", "我的", "自己", "我订阅的"}:
+            owner_mode = "mine"
+            group_filter = ""
+        elif low in {"others", "other", "他人", "其他人", "别人", "群友"}:
+            owner_mode = "others"
+            group_filter = ""
+
+        umo = self._current_umo(event)
+        user_key = self._user_key(event)
+        is_admin_sender = self._is_event_admin(event)
         async with self._state_lock:
             if self._merge_preset_targets_locked():
                 await self._save_state_locked()
             targets = [copy.deepcopy(t) for t in self._targets.values()]
+            current_sub = copy.deepcopy(self._subscriptions.get(umo))
+
+        if owner_mode == "mine":
+            targets = [
+                t
+                for t in targets
+                if (t.owner_id and t.owner_id == user_key)
+                or (is_admin_sender and t.owner_is_admin)
+                or (
+                    current_sub is not None
+                    and not current_sub.subscribe_all
+                    and current_sub.matches_target(t)
+                )
+            ]
+        elif owner_mode == "others":
+            targets = [
+                t
+                for t in targets
+                if not (
+                    (t.owner_id and t.owner_id == user_key)
+                    or (is_admin_sender and t.owner_is_admin)
+                )
+            ]
+
         yield event.plain_result(
             format_target_list(
                 targets,
                 active_live_keys=self._engine.active_live_keys,
                 group_filter=group_filter,
+                owner_mode=owner_mode,
             )
         )
 
@@ -841,6 +911,13 @@ class Poe2MarketWatchPlugin(Star):
 
             if min_override is not None:
                 sub.min_price_amount, sub.min_price_currency = min_override
+
+            sub.owner_id = self._user_key(event)
+            sub.owner_name = self._sender_name(event)
+            sub.owner_is_admin = self._is_event_admin(event)
+            is_priv_fn = getattr(event, "is_private_chat", None)
+            if callable(is_priv_fn):
+                sub.chat_type = "private" if is_priv_fn() else "group"
 
             self._subscriptions[umo] = sub
             targets_copy = {k: copy.deepcopy(t) for k, t in self._targets.items()}

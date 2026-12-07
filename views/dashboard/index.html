@@ -136,6 +136,26 @@
     color: var(--gold-bright);
   }
   .sort-meta { font-size: 12px; color: var(--muted); }
+  .section-card {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 12px; margin-bottom: 16px; overflow: hidden;
+  }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 11px 16px; background: #111624; border-bottom: 1px solid var(--border);
+  }
+  .section-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .section-card.mine .section-head { border-left: 4px solid var(--gold); }
+  .section-card.mine .section-title { color: var(--gold-bright); }
+  .section-card.others .section-head { border-left: 4px solid var(--blue); }
+  .section-card.others .section-title { color: var(--blue); }
+  .section-card.neutral .section-head { border-left: 4px solid #5c6884; }
+  .section-card .table-wrap { border: none; border-radius: 0; }
+  .sub-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .sub-tag {
+    font-size: 11px; padding: 1px 6px; border-radius: 4px;
+    background: #1b2234; border: 1px solid #2b354d; color: var(--muted);
+  }
   .input, select, textarea {
     background: var(--bg-input); border: 1px solid var(--border);
     color: var(--text); border-radius: 8px; padding: 8px 12px;
@@ -318,6 +338,11 @@
     <div class="toolbar">
       <input class="input" id="feedSearch" placeholder="搜索物品名 / 词缀 / 主播名…" style="min-width:200px" oninput="debouncedLoadFeed()">
       <select id="feedGroup" onchange="loadFeed()"><option value="">全部分组</option></select>
+      <select id="feedOwner" onchange="loadFeed()">
+        <option value="">全部来源</option>
+        <option value="mine">⭐ 仅我的 / 管理员</option>
+        <option value="others">👥 仅其他人</option>
+      </select>
       <select id="feedAccount" onchange="loadFeed()"><option value="">全部主播</option></select>
       <select id="feedRarity" onchange="loadFeed()">
         <option value="">全部稀有度</option>
@@ -362,25 +387,23 @@
     <div class="toolbar">
       <button class="btn primary" onclick="openTargetModal()">+ 添加监控目标</button>
       <button class="btn" onclick="openBulkModal()">📋 批量导入</button>
-      <input class="input" id="targetSearch" placeholder="过滤账号 / 别名 / 分组…" oninput="renderTargets()">
+      <input class="input" id="targetSearch" placeholder="过滤账号 / 别名 / 分组 / 归属人…" oninput="renderTargets()" style="min-width:220px">
       <select id="targetGroupFilter" onchange="renderTargets()"><option value="">全部分组</option></select>
+      <select id="targetViewMode" onchange="renderTargets()">
+        <option value="by_owner">📂 按归属分类（我的 / 他人）</option>
+        <option value="by_sub">💬 按订阅会话分类</option>
+        <option value="by_group">🏷 按主播分组分类</option>
+      </select>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>主播 / 账号</th>
-            <th>分组</th>
-            <th>状态</th>
-            <th>单人门槛</th>
-            <th>在售缓存 / 累计推</th>
-            <th>最近检查</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody id="targetsBody"></tbody>
-      </table>
+    <div class="sort-bar">
+      <div class="sort-chips">
+        <button class="sort-chip active" id="tchip-all" onclick="setTargetCategory('all')">📋 全部名单 (0)</button>
+        <button class="sort-chip" id="tchip-mine" onclick="setTargetCategory('mine')">⭐ 我的 / 管理员 (0)</button>
+        <button class="sort-chip" id="tchip-others" onclick="setTargetCategory('others')">👥 其他人添加 / 订阅 (0)</button>
+      </div>
+      <div class="sort-meta" id="targetsCountMeta">共 0 人</div>
     </div>
+    <div id="targetsContainer"></div>
   </div>
 
   <!-- Tab 3: Lookup -->
@@ -420,7 +443,7 @@
       <table>
         <thead>
           <tr>
-            <th>QQ 会话 UMO</th>
+            <th>订阅身份 / QQ 会话</th>
             <th>订阅范围</th>
             <th>最低价格门槛</th>
             <th>操作</th>
@@ -500,6 +523,19 @@
           <option value="exalted">崇高石 (e)</option>
           <option value="chaos">混沌石 (c)</option>
         </select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>归属分类（分开展示我的与他人）</label>
+        <select id="tmOwnerAdmin" onchange="toggleOwnerNameField()">
+          <option value="true">⭐ 我的 / 管理员</option>
+          <option value="false">👤 其他群友订阅</option>
+        </select>
+      </div>
+      <div class="field" id="tmOwnerNameWrap">
+        <label>归属人备注名称</label>
+        <input class="input" id="tmOwnerName" placeholder="例如：阿明 / 小王">
       </div>
     </div>
     <div class="field" style="display:flex;gap:18px;margin-top:8px">
@@ -588,6 +624,7 @@ let stateOverview = null;
 let stateTargets = [];
 let stateSubs = [];
 let stateLookupListings = [];
+let stateTargetCategory = 'all';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -854,48 +891,182 @@ async function loadTargets() {
   renderTargets();
 }
 
+function setTargetCategory(cat) {
+  stateTargetCategory = cat || 'all';
+  ['all', 'mine', 'others'].forEach(k => {
+    const el = document.getElementById('tchip-' + k);
+    if (el) el.classList.toggle('active', stateTargetCategory === k);
+  });
+  renderTargets();
+}
+
+function renderTargetRowHtml(t) {
+  const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
+  const statusPill = !t.enabled
+    ? '<span class="pill">⏸ 已暂停</span>'
+    : (t.active_live ? '<span class="pill green">⚡ 实时在线</span>' : '<span class="pill blue">🔄 轮询中</span>');
+  const thresh = t.min_price_amount > 0 ? `≥ ${t.min_price_amount} ${curMap[t.min_price_currency] || t.min_price_currency}` : '不限';
+  const errHtml = t.last_error ? `<div style="color:var(--red);font-size:11px;margin-top:3px">⚠ ${esc(t.last_error)}</div>` : '';
+  const ownerPill = t.owner_is_admin
+    ? '<span class="pill gold">⭐ 我的 / 管理员</span>'
+    : `<span class="pill blue">👤 ${esc(t.owner_name || '群友')}</span>`;
+  const subs = Array.isArray(t.subscribers) ? t.subscribers : [];
+  const subsHtml = subs.length
+    ? `<div class="sub-tags">${subs.slice(0, 3).map(s => `<span class="sub-tag" title="${esc(s.umo)}">${s.owner_is_admin ? '⭐' : '💬'} ${esc(s.label)}</span>`).join('')}${subs.length > 3 ? `<span class="sub-tag">+${subs.length - 3}</span>` : ''}</div>`
+    : '<div class="sub-tags"><span class="sub-tag">暂未被订阅</span></div>';
+  return `
+    <tr>
+      <td>
+        <div style="font-weight:700">${esc(t.alias || t.account)}</div>
+        <div style="font-size:12px;color:var(--muted)">${esc(t.account)} ${t.trade_url ? `<a href="${esc(t.trade_url)}" target="_blank">市集↗</a>` : ''}</div>
+        ${errHtml}
+      </td>
+      <td>${ownerPill}${subsHtml}</td>
+      <td><span class="pill">${esc(t.group)}</span></td>
+      <td>${statusPill}</td>
+      <td>${esc(thresh)}</td>
+      <td>缓存 ${t.recent_count} / 已推 ${t.total_notified}</td>
+      <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(t.last_checked_at))}</td>
+      <td>
+        <div class="actions">
+          <button class="btn sm" data-key="${esc(t.key)}" onclick="checkTargetNow(this.dataset.key, this)">立即拉取</button>
+          <button class="btn sm" data-key="${esc(t.key)}" onclick="openTargetModal(this.dataset.key)">编辑</button>
+          <button class="btn sm" data-key="${esc(t.key)}" onclick="toggleTargetEnabled(this.dataset.key, ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
+          <button class="btn sm danger" data-key="${esc(t.key)}" onclick="deleteTarget(this.dataset.key)">删除</button>
+        </div>
+      </td>
+    </tr>`;
+}
+
 function renderTargets() {
   const q = (document.getElementById('targetSearch').value || '').trim().toLowerCase();
   const grp = document.getElementById('targetGroupFilter').value;
+  const viewMode = (document.getElementById('targetViewMode') && document.getElementById('targetViewMode').value) || 'by_owner';
+
+  const mineTotal = stateTargets.filter(t => t.owner_is_admin || t.my_subscribed).length;
+  const othersTotal = stateTargets.filter(t => !t.owner_is_admin || t.other_subscribed).length;
+  const allChip = document.getElementById('tchip-all');
+  const mineChip = document.getElementById('tchip-mine');
+  const othersChip = document.getElementById('tchip-others');
+  if (allChip) allChip.textContent = `📋 全部名单 (${stateTargets.length})`;
+  if (mineChip) mineChip.textContent = `⭐ 我的 / 管理员 (${mineTotal})`;
+  if (othersChip) othersChip.textContent = `👥 其他人添加 / 订阅 (${othersTotal})`;
+
   const rows = stateTargets.filter(t => {
+    if (stateTargetCategory === 'mine' && !(t.owner_is_admin || t.my_subscribed)) return false;
+    if (stateTargetCategory === 'others' && !(!t.owner_is_admin || t.other_subscribed)) return false;
     if (grp && t.group !== grp) return false;
-    if (q && !`${t.account} ${t.alias} ${t.group}`.toLowerCase().includes(q)) return false;
+    if (q) {
+      const subText = (t.subscribers || []).map(s => `${s.label} ${s.owner_name}`).join(' ');
+      if (!`${t.account} ${t.alias} ${t.group} ${t.owner_name || ''} ${subText}`.toLowerCase().includes(q)) return false;
+    }
     return true;
   });
-  const tbody = document.getElementById('targetsBody');
+
+  const metaEl = document.getElementById('targetsCountMeta');
+  if (metaEl) metaEl.textContent = `当前显示 ${rows.length} / 总计 ${stateTargets.length} 人`;
+
+  const container = document.getElementById('targetsContainer');
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无匹配的监控目标，点击上方「+ 添加监控目标」或「批量导入」。</td></tr>';
+    container.innerHTML = '<div class="section-card"><div class="empty">暂无匹配的监控目标，可切换上方分类或点击「+ 添加监控目标」/「批量导入」。</div></div>';
     return;
   }
-  const curMap = {divine: '神圣石', exalted: '崇高石', chaos: '混沌石'};
-  tbody.innerHTML = rows.map(t => {
-    const statusPill = !t.enabled
-      ? '<span class="pill">⏸ 已暂停</span>'
-      : (t.active_live ? '<span class="pill green">⚡ 实时在线</span>' : '<span class="pill blue">🔄 轮询中</span>');
-    const thresh = t.min_price_amount > 0 ? `≥ ${t.min_price_amount} ${curMap[t.min_price_currency] || t.min_price_currency}` : '不限';
-    const errHtml = t.last_error ? `<div style="color:var(--red);font-size:11px;margin-top:3px">⚠ ${esc(t.last_error)}</div>` : '';
-    return `
-      <tr>
-        <td>
-          <div style="font-weight:700">${esc(t.alias || t.account)}</div>
-          <div style="font-size:12px;color:var(--muted)">${esc(t.account)} ${t.trade_url ? `<a href="${esc(t.trade_url)}" target="_blank">市集↗</a>` : ''}</div>
-          ${errHtml}
-        </td>
-        <td><span class="pill gold">${esc(t.group)}</span></td>
-        <td>${statusPill}</td>
-        <td>${esc(thresh)}</td>
-        <td>缓存 ${t.recent_count} / 已推 ${t.total_notified}</td>
-        <td style="font-size:12px;color:var(--muted)">${esc(fmtTime(t.last_checked_at))}</td>
-        <td>
-          <div class="actions">
-            <button class="btn sm" data-key="${esc(t.key)}" onclick="checkTargetNow(this.dataset.key, this)">立即拉取</button>
-            <button class="btn sm" data-key="${esc(t.key)}" onclick="openTargetModal(this.dataset.key)">编辑</button>
-            <button class="btn sm" data-key="${esc(t.key)}" onclick="toggleTargetEnabled(this.dataset.key, ${!t.enabled})">${t.enabled ? '暂停' : '启用'}</button>
-            <button class="btn sm danger" data-key="${esc(t.key)}" onclick="deleteTarget(this.dataset.key)">删除</button>
-          </div>
-        </td>
-      </tr>`;
-  }).join('');
+
+  // Build categorized sections according to selected view mode
+  const sections = [];
+  if (viewMode === 'by_group') {
+    const map = new Map();
+    rows.forEach(t => {
+      const k = t.group || '默认分组';
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(t);
+    });
+    Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0])).forEach(([gname, list]) => {
+      sections.push({title: `🏷 ${gname}`, tone: 'mine', badge: `${list.length} 人`, items: list});
+    });
+  } else if (viewMode === 'by_sub') {
+    const subMap = new Map();
+    const unsub = [];
+    rows.forEach(t => {
+      const subs = Array.isArray(t.subscribers) ? t.subscribers : [];
+      if (!subs.length) {
+        unsub.push(t);
+      } else {
+        subs.forEach(s => {
+          const sk = s.umo;
+          if (!subMap.has(sk)) {
+            subMap.set(sk, {
+              title: `${s.owner_is_admin ? '⭐ 我的订阅' : '👥 其他人订阅'} · ${s.label}`,
+              tone: s.owner_is_admin ? 'mine' : 'others',
+              items: [],
+            });
+          }
+          subMap.get(sk).items.push(t);
+        });
+      }
+    });
+    Array.from(subMap.values())
+      .sort((a, b) => (a.tone === b.tone ? a.title.localeCompare(b.title) : (a.tone === 'mine' ? -1 : 1)))
+      .forEach(sec => sections.push({...sec, badge: `${sec.items.length} 人`}));
+    if (unsub.length) {
+      sections.push({title: '⚪ 暂未被任何会话订阅', tone: 'neutral', badge: `${unsub.length} 人`, items: unsub});
+    }
+  } else {
+    // Default: by_owner — clearly separate My/Admin targets vs each Other user's targets!
+    const mineList = rows.filter(t => t.owner_is_admin);
+    const otherMap = new Map();
+    rows.filter(t => !t.owner_is_admin).forEach(t => {
+      const label = t.owner_name || '其他群友';
+      if (!otherMap.has(label)) otherMap.set(label, []);
+      otherMap.get(label).push(t);
+    });
+    if (mineList.length) {
+      sections.push({
+        title: '⭐ 我的 / 管理员名单',
+        tone: 'mine',
+        badge: `${mineList.length} 人`,
+        items: mineList,
+      });
+    }
+    Array.from(otherMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .forEach(([ownerName, list]) => {
+        sections.push({
+          title: `👤 其他人名单 · ${ownerName}`,
+          tone: 'others',
+          badge: `${list.length} 人`,
+          items: list,
+        });
+      });
+  }
+
+  container.innerHTML = sections.map(sec => `
+    <div class="section-card ${sec.tone}">
+      <div class="section-head">
+        <div class="section-title">
+          <span>${esc(sec.title)}</span>
+          <span class="pill ${sec.tone === 'mine' ? 'gold' : (sec.tone === 'others' ? 'blue' : '')}">${esc(sec.badge)}</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>主播 / 账号</th>
+              <th>归属 / 订阅者</th>
+              <th>分组</th>
+              <th>状态</th>
+              <th>单人门槛</th>
+              <th>在售缓存 / 累计推</th>
+              <th>最近检查</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>${sec.items.map(renderTargetRowHtml).join('')}</tbody>
+        </table>
+      </div>
+    </div>
+  `).join('');
 }
 
 let _feedDebounceTimer = null;
@@ -933,6 +1104,7 @@ async function loadFeed() {
   const params = {};
   const q = document.getElementById('feedSearch').value.trim();
   const g = document.getElementById('feedGroup').value;
+  const o = document.getElementById('feedOwner') ? document.getElementById('feedOwner').value : '';
   const a = document.getElementById('feedAccount').value;
   const r = document.getElementById('feedRarity').value;
   const cur = document.getElementById('feedCurrency').value;
@@ -940,6 +1112,7 @@ async function loadFeed() {
   const minDiv = document.getElementById('feedMinDiv').value.trim();
   if (q) params.q = q;
   if (g) params.group = g;
+  if (o) params.owner = o;
   if (a) params.account = a;
   if (r) params.rarity = r;
   if (cur) params.currency = cur;
@@ -962,6 +1135,12 @@ async function loadFeed() {
   grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
 }
 
+function toggleOwnerNameField() {
+  const isAdmin = document.getElementById('tmOwnerAdmin').value === 'true';
+  const input = document.getElementById('tmOwnerName');
+  input.placeholder = isAdmin ? '管理员（可留空）' : '输入群友昵称（如 阿明）';
+}
+
 function openTargetModal(key = '') {
   const t = key ? stateTargets.find(x => x.key === key) : null;
   document.getElementById('targetModalTitle').textContent = t ? '编辑监控目标' : '添加监控目标';
@@ -972,6 +1151,9 @@ function openTargetModal(key = '') {
   document.getElementById('tmGroup').value = t ? t.group : '默认分组';
   document.getElementById('tmMinAmt').value = t ? t.min_price_amount : 0;
   document.getElementById('tmMinCur').value = t ? t.min_price_currency : 'divine';
+  document.getElementById('tmOwnerAdmin').value = t ? String(!!t.owner_is_admin) : 'true';
+  document.getElementById('tmOwnerName').value = t && !t.owner_is_admin ? (t.owner_name || '') : '';
+  toggleOwnerNameField();
   document.getElementById('tmLive').checked = t ? t.live : false;
   document.getElementById('tmEnabled').checked = t ? t.enabled : true;
   document.getElementById('targetModal').classList.add('show');
@@ -979,6 +1161,8 @@ function openTargetModal(key = '') {
 
 async function submitTargetModal() {
   const editKey = document.getElementById('tmEditKey').value;
+  const ownerIsAdmin = document.getElementById('tmOwnerAdmin').value === 'true';
+  const ownerName = document.getElementById('tmOwnerName').value.trim();
   const payload = {
     key: editKey,
     account: document.getElementById('tmAccount').value.trim(),
@@ -986,6 +1170,8 @@ async function submitTargetModal() {
     group: document.getElementById('tmGroup').value.trim() || '默认分组',
     min_price_amount: Number(document.getElementById('tmMinAmt').value || 0),
     min_price_currency: document.getElementById('tmMinCur').value,
+    owner_is_admin: ownerIsAdmin,
+    owner_name: ownerName || (ownerIsAdmin ? '管理员' : '群友'),
     live: document.getElementById('tmLive').checked,
     enabled: document.getElementById('tmEnabled').checked,
   };
@@ -1155,9 +1341,15 @@ async function loadSubscriptions() {
           s.accounts.length ? `指定：${esc(s.accounts.join('、'))}` : '',
         ].filter(Boolean).join('；') || '空范围';
     const thresh = s.min_price_amount > 0 ? `≥ ${s.min_price_amount} ${curMap[s.min_price_currency] || s.min_price_currency}` : '不限';
+    const roleBadge = s.owner_is_admin
+      ? '<span class="pill gold">⭐ 我的 / 管理员</span>'
+      : `<span class="pill blue">👤 ${esc(s.owner_name || '群友')}</span>`;
     return `
       <tr>
-        <td style="font-family:monospace;font-size:12.5px">${esc(s.umo)}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">${roleBadge}<strong>${esc(s.label || s.umo)}</strong></div>
+          <div style="font-family:monospace;font-size:11.5px;color:var(--muted)">${esc(s.umo)}</div>
+        </td>
         <td>${scope}</td>
         <td>${esc(thresh)}</td>
         <td>

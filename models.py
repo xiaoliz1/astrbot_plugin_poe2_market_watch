@@ -45,6 +45,9 @@ class WatchTarget:
     min_price_currency: str = "divine"
     enabled: bool = True
     from_preset: bool = False
+    owner_id: str = ""
+    owner_name: str = ""
+    owner_is_admin: bool = True
 
     # Persisted runtime state
     league_name: str = ""
@@ -85,6 +88,9 @@ class WatchTarget:
             "min_price_currency": self.min_price_currency or "divine",
             "enabled": bool(self.enabled),
             "from_preset": bool(self.from_preset),
+            "owner_id": self.owner_id,
+            "owner_name": self.owner_name,
+            "owner_is_admin": bool(self.owner_is_admin),
             "league_name": self.league_name,
             "baseline_ready": bool(self.baseline_ready),
             "seen_ids": self.seen_ids[:SEEN_IDS_LIMIT],
@@ -132,6 +138,9 @@ class WatchTarget:
             min_price_currency=min_cur,
             enabled=bool(payload.get("enabled", True)),
             from_preset=bool(payload.get("from_preset", False)),
+            owner_id=str(payload.get("owner_id", "") or "").strip()[:80],
+            owner_name=str(payload.get("owner_name", "") or "").strip()[:40],
+            owner_is_admin=bool(payload.get("owner_is_admin", True)),
             league_name=str(payload.get("league_name", "") or "").strip(),
             baseline_ready=bool(payload.get("baseline_ready", False)),
             seen_ids=seen,
@@ -159,6 +168,27 @@ class ChatSubscription:
     min_price_amount: float = 0.0
     min_price_currency: str = "divine"
     include_unpriced: bool = True
+    owner_id: str = ""
+    owner_name: str = ""
+    owner_is_admin: bool = False
+    chat_type: str = ""
+
+    @property
+    def inferred_chat_type(self) -> str:
+        if self.chat_type in {"private", "group"}:
+            return self.chat_type
+        low = self.umo.casefold()
+        if "friend" in low or "private" in low or "direct" in low:
+            return "private"
+        return "group"
+
+    @property
+    def display_label(self) -> str:
+        prefix = "私聊" if self.inferred_chat_type == "private" else "群聊"
+        tail = self.umo.rsplit(":", 1)[-1] if ":" in self.umo else self.umo
+        if self.owner_name:
+            return f"{prefix}·{self.owner_name}({tail})"
+        return f"{prefix}·{tail}"
 
     def matches_target(self, target: WatchTarget) -> bool:
         if self.subscribe_all:
@@ -178,6 +208,10 @@ class ChatSubscription:
             "min_price_amount": float(self.min_price_amount or 0.0),
             "min_price_currency": self.min_price_currency or "divine",
             "include_unpriced": bool(self.include_unpriced),
+            "owner_id": self.owner_id,
+            "owner_name": self.owner_name,
+            "owner_is_admin": bool(self.owner_is_admin),
+            "chat_type": self.inferred_chat_type,
         }
 
     @classmethod
@@ -212,6 +246,10 @@ class ChatSubscription:
             min_price_amount=min_amt,
             min_price_currency=min_cur,
             include_unpriced=bool(payload.get("include_unpriced", True)),
+            owner_id=str(payload.get("owner_id", "") or "").strip()[:80],
+            owner_name=str(payload.get("owner_name", "") or "").strip()[:40],
+            owner_is_admin=bool(payload.get("owner_is_admin", False)),
+            chat_type=str(payload.get("chat_type", "") or "").strip()[:16],
         )
 
 
