@@ -387,7 +387,54 @@ class Poe2TradeClient:
                         scout_err = str(exc).replace("\n", " ")[:200]
                         LOGGER.warning("读取国服赛季列表失败：%s", scout_err)
             else:
-                # International: 1. Try Poe2Scout first for both current league and exchange rates.
+                # International:
+                # 1. Always consult GGG official /api/trade2/data/leagues FIRST for the
+                #    authoritative active league (Poe2Scout can lag behind when a league ends,
+                #    leaving an expired league with IsCurrent=True and causing HTTP 400 Invalid query).
+                official_leagues: list[str] = []
+                if not league_name:
+                    leagues_url = f"{POE2_INTL_BASE}/api/trade2/data/leagues"
+                    try:
+                        async with session.get(
+                            leagues_url,
+                            headers=self._base_headers(),
+                            **self._proxy_kwargs(),
+                        ) as resp:
+                            if resp.status != 200:
+                                raise RuntimeError(f"GGG Leagues HTTP {resp.status}")
+                            payload = await resp.json(content_type=None)
+                        rows = payload.get("result") if isinstance(payload, dict) else None
+                        if isinstance(rows, list):
+                            official_leagues = [
+                                str(row.get("id", "")).strip()
+                                for row in rows
+                                if isinstance(row, dict)
+                                and str(row.get("realm", "")).lower() == "poe2"
+                                and str(row.get("id", "")).strip()
+                            ]
+                            preferred = next(
+                                (
+                                    name
+                                    for name in official_leagues
+                                    if not name.startswith("HC ")
+                                    and name not in {"Standard", "Hardcore"}
+                                ),
+                                "Standard"
+                                if "Standard" in official_leagues
+                                else (official_leagues[0] if official_leagues else ""),
+                            )
+                            if preferred:
+                                league_name = preferred
+                                source = "ggg_official"
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        err = str(exc).replace("\n", " ")[:200]
+                        LOGGER.warning("读取官网赛季列表失败：%s", err)
+                        scout_err = f"官网赛季接口失败: {err}"
+
+                # 2. Query Poe2Scout for live currency exchange rates matching the resolved
+                #    league (and as fallback league source only if GGG official failed).
                 try:
                     async with session.get(
                         POE2SCOUT_LEAGUES_URL,
@@ -404,25 +451,38 @@ class Poe2TradeClient:
                         raise ValueError("Poe2Scout 赛季数据结构无效")
 
                     matched = None
-                    if override:
+                    target_league_name = league_name or override
+                    if target_league_name:
                         matched = next(
                             (
                                 item
                                 for item in payload
                                 if isinstance(item, dict)
                                 and str(item.get("Value", "")).casefold()
-                                == override.casefold()
+                                == target_league_name.casefold()
                             ),
                             None,
                         )
-                    if matched is None:
-                        matched = next(
-                            (
-                                item
-                                for item in payload
-                                if isinstance(item, dict) and item.get("IsCurrent") is True
-                            ),
-                            None,
+                    if matched is None and not league_name:
+                        # Prefer the last non-HC IsCurrent entry if official endpoint was unreachable.
+                        current_softcore = [
+                            item
+                            for item in payload
+                            if isinstance(item, dict)
+                            and item.get("IsCurrent") is True
+                            and not str(item.get("Value", "")).startswith("HC ")
+                        ]
+                        matched = (
+                            current_softcore[-1]
+                            if current_softcore
+                            else next(
+                                (
+                                    item
+                                    for item in payload
+                                    if isinstance(item, dict) and item.get("IsCurrent") is True
+                                ),
+                                None,
+                            )
                         )
                     if matched is not None:
                         if not league_name:
@@ -442,53 +502,15 @@ class Poe2TradeClient:
                                 rates.divine_in_chaos = div_ch
                         except (TypeError, ValueError):
                             pass
-                    else:
-                        scout_err = "Poe2Scout 未标记当前赛季"
+                    elif not league_name:
+                        scout_err = f"{scout_err or ''}; Poe2Scout 未标记当前赛季".strip("; ")
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    scout_err = str(exc).replace("\n", " ")[:200]
-                    LOGGER.warning("读取 Poe2Scout 赛季/汇率失败：%s", scout_err)
-
-                # 2. Fallback to GGG official trade2 leagues endpoint if league still unknown.
-                if not league_name:
-                    leagues_url = f"{POE2_INTL_BASE}/api/trade2/data/leagues"
-                    try:
-                        async with session.get(
-                            leagues_url,
-                            headers=self._base_headers(),
-                            **self._proxy_kwargs(),
-                        ) as resp:
-                            if resp.status != 200:
-                                raise RuntimeError(f"GGG Leagues HTTP {resp.status}")
-                            payload = await resp.json(content_type=None)
-                        rows = payload.get("result") if isinstance(payload, dict) else None
-                        if isinstance(rows, list):
-                            poe2_leagues = [
-                                str(row.get("id", "")).strip()
-                                for row in rows
-                                if isinstance(row, dict)
-                                and str(row.get("realm", "")).lower() == "poe2"
-                                and str(row.get("id", "")).strip()
-                            ]
-                            preferred = next(
-                                (
-                                    name
-                                    for name in poe2_leagues
-                                    if not name.startswith("HC ")
-                                    and name not in {"Standard", "Hardcore"}
-                                ),
-                                poe2_leagues[0] if poe2_leagues else "",
-                            )
-                            if preferred:
-                                league_name = preferred
-                                source = "ggg_official"
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        err = str(exc).replace("\n", " ")[:200]
-                        LOGGER.warning("读取官网赛季列表失败：%s", err)
-                        scout_err = f"{scout_err or ''}; 官网回退失败: {err}".strip("; ")
+                    err = str(exc).replace("\n", " ")[:200]
+                    LOGGER.warning("读取 Poe2Scout 赛季/汇率失败：%s", err)
+                    if not league_name:
+                        scout_err = f"{scout_err or ''}; Poe2Scout 失败: {err}".strip("; ")
 
             if league_name:
                 self.last_league_error = None

@@ -62,7 +62,7 @@ KV_SNIPER_KEYWORDS_KEY = "market_watch_sniper_keywords"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.11.0",
+    "1.11.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""

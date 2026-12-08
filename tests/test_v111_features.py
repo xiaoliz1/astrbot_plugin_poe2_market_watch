@@ -19,6 +19,13 @@ from astrbot_plugin_poe2_market_watch.models import (
     normalize_sniper_keywords,
 )
 from astrbot_plugin_poe2_market_watch.monitor import MarketMonitorEngine
+from astrbot_plugin_poe2_market_watch.poe2_client import (
+    LeagueContext,
+    Poe2TradeClient,
+    TradeApiError,
+)
+from astrbot_plugin_poe2_market_watch.localization import ExchangeRates
+from astrbot_plugin_poe2_market_watch.rate_limiter import TradeRateLimiter
 from astrbot_plugin_poe2_market_watch.streamer_profiles import lookup_streamer_profile
 
 
@@ -144,6 +151,125 @@ class V111FeatureTests(unittest.TestCase):
         url3, spec3 = lookup_streamer_profile("Marcarrian#4714")
         self.assertEqual(url3, "https://forbiddentrove.com/poe2")
         self.assertIn("TFT", spec3)
+
+    def test_resolve_league_prefers_ggg_official_over_stale_poe2scout(self):
+        import json
+
+        class FakeContent:
+            def __init__(self, payload_bytes: bytes) -> None:
+                self._b = payload_bytes
+
+            async def read(self, _n: int = -1) -> bytes:
+                return self._b
+
+        class FakeResp:
+            def __init__(self, payload: object, status: int = 200) -> None:
+                self.status = status
+                self._payload = payload
+                self.content = FakeContent(json.dumps(payload).encode("utf-8"))
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self, content_type=None):
+                return self._payload
+
+        class FakeSession:
+            closed = False
+
+            def get(self, url: str, **_kwargs):
+                if "trade2/data/leagues" in url:
+                    return FakeResp(
+                        {
+                            "result": [
+                                {"id": "Standard", "realm": "poe2"},
+                                {"id": "Hardcore", "realm": "poe2"},
+                            ]
+                        }
+                    )
+                return FakeResp(
+                    [
+                        {
+                            "Value": "Forbidden Rites",
+                            "IsCurrent": True,
+                            "DivinePrice": 292.7,
+                            "ChaosDivinePrice": 10.6,
+                        },
+                        {
+                            "Value": "Standard",
+                            "IsCurrent": False,
+                            "DivinePrice": 1461.66,
+                            "ChaosDivinePrice": 6.89,
+                        },
+                    ]
+                )
+
+        async def _run():
+            client = Poe2TradeClient(rate_limiter=TradeRateLimiter(), region="international")
+            fake_session = FakeSession()
+            client._ensure_session = AsyncMock(return_value=fake_session)  # type: ignore[method-assign]
+            ctx = await client.resolve_league_context(force_refresh=True)
+            self.assertEqual(ctx.league, "Standard")
+            self.assertEqual(ctx.source, "ggg_official")
+            self.assertAlmostEqual(ctx.rates.divine_in_exalted, 1461.66, places=2)
+            self.assertAlmostEqual(ctx.rates.divine_in_chaos, 6.89, places=2)
+
+        asyncio.run(_run())
+
+    def test_poll_target_auto_recovers_from_invalid_query_on_league_end(self):
+        t = WatchTarget(account="Belton#3929", alias="Belton", enabled=True)
+        targets = {t.key: t}
+        calls: list[str] = []
+
+        class FakeClient:
+            region = "international"
+
+            def update_network_config(self, *_a, **_kw):
+                pass
+
+            async def refresh_zh_stats_if_needed(self):
+                pass
+
+            async def resolve_league_context(self, **_kw):
+                return LeagueContext(
+                    league="Standard",
+                    rates=ExchangeRates(divine_in_exalted=1460.0),
+                    region="international",
+                    source="ggg_official",
+                )
+
+            async def search_account_listings(self, league: str, _account: str, **_kw):
+                calls.append(league)
+                if league == "Forbidden Rites":
+                    raise TradeApiError("Invalid query", status_code=400)
+                return "q_std_1", ["id1"], 1
+
+            async def fetch_listings(self, *_a, **_kw):
+                return []
+
+        engine = MarketMonitorEngine(
+            client=FakeClient(),  # type: ignore[arg-type]
+            get_config=lambda k, d=None: False if k == "require_user_session" else d,
+            send_notice=AsyncMock(return_value=True),
+            persist_state=AsyncMock(return_value=True),
+            state_lock=asyncio.Lock(),
+            targets=targets,
+            subscriptions={},
+        )
+        stale_ctx = LeagueContext(
+            league="Forbidden Rites",
+            rates=ExchangeRates(divine_in_exalted=300.0),
+            region="international",
+        )
+
+        qid = asyncio.run(engine.poll_target(t.key, ctx=stale_ctx))
+        self.assertEqual(qid, "q_std_1")
+        self.assertEqual(calls, ["Forbidden Rites", "Standard"])
+        self.assertIsNone(t.last_error)
+        self.assertEqual(t.league_name, "international:Standard")
 
 
 if __name__ == "__main__":

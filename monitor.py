@@ -782,8 +782,9 @@ class MarketMonitorEngine:
             item_ids: list[str] = []
             session_id = ""
             search_ok = False
+            league_retried = False
             max_attempts = max(2, min(5, len(self._valid_session_pool()) + 1))
-            for _attempt in range(max_attempts):
+            for _attempt in range(max_attempts + 1):
                 session_id = self._active_session_id()
                 if not session_id and not allow_anon:
                     await self._record_target_error(
@@ -813,6 +814,41 @@ class MarketMonitorEngine:
                     await self._record_target_error(target_key, str(exc))
                     return ""
                 except TradeApiError as exc:
+                    if (
+                        not league_retried
+                        and exc.status_code == 400
+                        and "invalid query" in str(exc).casefold()
+                    ):
+                        league_retried = True
+                        try:
+                            fresh_ctx = await self.refresh_league(force=True)
+                        except TradeApiError:
+                            fresh_ctx = None
+                        if fresh_ctx is not None and fresh_ctx.league != ctx.league:
+                            LOGGER.warning(
+                                "赛季 %s 返回 Invalid query，已自动切换至官网当前赛季 %s 并重试。",
+                                ctx.league,
+                                fresh_ctx.league,
+                            )
+                            ctx = fresh_ctx
+                            scoped_league = ctx.scoped_league_key
+                            async with self._state_lock:
+                                target_ref = self.targets.get(target_key)
+                                if target_ref is None:
+                                    return ""
+                                league_changed = bool(
+                                    target_ref.league_name
+                                    and target_ref.league_name not in {scoped_league, ctx.league}
+                                )
+                                baseline_ready = target_ref.baseline_ready and not league_changed
+                                seen_set = set() if league_changed else set(target_ref.seen_ids)
+                            continue
+                        hint = (
+                            f"赛季「{ctx.league}」查询被拒绝（Invalid query，可能赛季已结束/换季维护），"
+                            "请确认插件设置中 league_override 留空并在系统页刷新赛季"
+                        )
+                        await self._record_target_error(target_key, hint)
+                        return ""
                     await self._record_target_error(target_key, str(exc))
                     return ""
             if not search_ok:
