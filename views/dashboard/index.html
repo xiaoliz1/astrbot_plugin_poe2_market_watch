@@ -261,6 +261,29 @@
   .item-card.r-魔法 { border-color: rgba(143,180,255,0.4); border-left-color: var(--magic); }
   .item-card.r-宝石 { border-color: rgba(82,209,198,0.4); border-left-color: var(--gem); }
   .item-card.sniper-hit { box-shadow: 0 0 0 1px rgba(255,209,102,0.5), 0 0 20px rgba(255,107,107,0.16); }
+  .item-card.is-sold { box-shadow: 0 0 0 1px rgba(61,220,151,0.38); }
+  .sold-banner {
+    margin: 0 0 8px; padding: 5px 9px; border-radius: 7px;
+    background: rgba(61,220,151,0.12); border: 1px solid rgba(61,220,151,0.4);
+    color: var(--green); font-size: 12px; font-weight: 700;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  }
+  .sold-banner.relisted {
+    background: rgba(122,162,255,0.12); border-color: rgba(122,162,255,0.4); color: var(--blue);
+  }
+  .sold-banner.delisted {
+    background: rgba(143,155,179,0.1); border-color: rgba(143,155,179,0.3); color: var(--muted);
+  }
+  .sold-kpis {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px; margin-bottom: 14px;
+  }
+  .sold-kpi {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 14px;
+  }
+  .sold-kpi .k { font-size: 11.5px; color: var(--muted); }
+  .sold-kpi .v { font-size: 19px; font-weight: 700; margin-top: 2px; color: var(--green); }
   .sniper-banner {
     margin: 0 0 8px; padding: 5px 9px; border-radius: 7px;
     background: rgba(255,107,107,0.14); border: 1px solid rgba(255,209,102,0.45);
@@ -397,6 +420,7 @@
 
   <div class="tabs">
     <button class="tab-btn active" data-tab="feed">🔥 实时上架流</button>
+    <button class="tab-btn" data-tab="sold" id="tabBtnSold">💰 疑似成交榜</button>
     <button class="tab-btn" data-tab="targets">👀 监控名单</button>
     <button class="tab-btn" data-tab="lookup">🔎 快捷商查</button>
     <button class="tab-btn" data-tab="subs">💬 QQ 群订阅</button>
@@ -422,6 +446,11 @@
         <option value="普通">普通</option>
         <option value="宝石">宝石</option>
         <option value="通货">通货</option>
+      </select>
+      <select id="feedStatus" onchange="loadFeed()">
+        <option value="">全部状态（含已售）</option>
+        <option value="active">🟢 仅在售中</option>
+        <option value="sold">💰 仅疑似已售</option>
       </select>
       <select id="feedCurrency" onchange="syncFeedControls(); loadFeed()">
         <option value="">全部通货</option>
@@ -454,6 +483,42 @@
     <div class="feed-grid" id="feedGrid"></div>
   </div>
 
+  <!-- Tab 1.5: Sold / Fast-Sell Leaderboard -->
+  <div class="tab-pane" id="pane-sold">
+    <div class="sold-kpis">
+      <div class="sold-kpi"><div class="k">💰 累计疑似成交</div><div class="v" id="soldKpiTotal">0 件</div></div>
+      <div class="sold-kpi"><div class="k">⚡ 2小时内极速秒卖</div><div class="v" id="soldKpiFast" style="color:var(--gold-bright)">0 件</div></div>
+      <div class="sold-kpi"><div class="k">🔥 高置信度（市集直购）</div><div class="v" id="soldKpiHigh" style="color:var(--cyan)">0 件</div></div>
+      <div class="sold-kpi"><div class="k">⏱ 平均在架存活时长</div><div class="v" id="soldKpiAvgDur" style="color:var(--text)">-</div></div>
+      <div class="sold-kpi"><div class="k">💎 最高疑似成交价</div><div class="v" id="soldKpiTop" style="color:var(--gold-bright)">-</div></div>
+    </div>
+    <div class="toolbar">
+      <input class="input" id="soldSearch" placeholder="搜索成交物品 / 词缀 / 主播名…" style="min-width:210px" oninput="debouncedLoadSold()">
+      <select id="soldGroup" onchange="loadSold()"><option value="">全部分组</option></select>
+      <select id="soldAccount" onchange="loadSold()"><option value="">全部主播</option></select>
+      <select id="soldSort" onchange="syncSoldControls(); loadSold()">
+        <option value="sold_desc">🕒 最新售出优先</option>
+        <option value="duration_asc">⚡ 卖得最快优先（存活最短）</option>
+        <option value="price_desc">💰 成交价最高优先</option>
+      </select>
+      <input class="input" id="soldMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadSold()">
+      <button class="btn" onclick="loadSold()">刷新成交榜</button>
+    </div>
+    <div class="sort-bar">
+      <div class="sort-chips">
+        <button class="sort-chip active" id="schip-sold_desc" onclick="setSoldSort('sold_desc')">🕒 最新售出</button>
+        <button class="sort-chip" id="schip-duration_asc" onclick="setSoldSort('duration_asc')">⚡ 卖得最快（爆款）</button>
+        <button class="sort-chip" id="schip-price_desc" onclick="setSoldSort('price_desc')">💰 成交价最高</button>
+        <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
+        <button class="sort-chip" id="schip-high" onclick="toggleSoldHighConf()">🔥 仅高置信直购</button>
+        <button class="sort-chip" id="schip-fast" onclick="toggleSoldFastOnly()">⚡ 仅2h内秒卖</button>
+        <button class="sort-chip" id="schip-relist" onclick="toggleSoldRelisted()">🔄 含改价重挂</button>
+      </div>
+      <div class="sort-meta" id="soldCountMeta">共 0 件</div>
+    </div>
+    <div class="feed-grid" id="soldGrid"></div>
+  </div>
+
   <!-- Tab 2: Targets -->
   <div class="tab-pane" id="pane-targets">
     <div class="toolbar">
@@ -465,6 +530,7 @@
       <select id="targetSortMode" onchange="renderTargets()">
         <option value="default">↕ 排序：默认分组字母</option>
         <option value="listing_desc">🔥 排序：最近出货优先</option>
+        <option value="sold_desc">💰 排序：疑似售出最多</option>
         <option value="cache_desc">📦 排序：在售缓存最多</option>
         <option value="notified_desc">📨 排序：累计推送最多</option>
       </select>
@@ -837,6 +903,9 @@ let stateLookupListings = [];
 let stateTargetCategory = 'all';
 let stateTargetStockFilter = 'all';
 let stateFeedSniperOnly = false;
+let stateSoldHighConf = false;
+let stateSoldFastOnly = false;
+let stateSoldIncludeRelisted = false;
 let stateSniperKeywords = [];
 let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
@@ -1012,6 +1081,7 @@ function channelLinkHtml(url) {
 function renderItemCard(it, showSeller = true) {
   const rarity = it.rarity_zh || '物品';
   const sniperHits = Array.isArray(it.sniper_hits) ? it.sniper_hits : [];
+  const saleStatus = String(it.sale_status || '');
   const divEst = (it.divine_value && it.price_currency && !['divine','divineorb'].includes(String(it.price_currency).toLowerCase()) && it.divine_value >= 0.01)
     ? `<small>≈ ${Number(it.divine_value).toFixed(2)} 神圣石</small>` : '';
   const modsHtml = (it.mods || []).map(fmtModLine).join('');
@@ -1024,8 +1094,24 @@ function renderItemCard(it, showSeller = true) {
   const sniperHtml = sniperHits.length
     ? `<div class="sniper-banner">🎯 狙击命中：${sniperHits.map(h => `<span class="pill sniper" style="padding:1px 7px;font-size:11px">${esc(h)}</span>`).join('')}</div>`
     : '';
+  let saleBannerHtml = '';
+  let statusBadgeHtml = '';
+  if (saleStatus === 'sold') {
+    const dur = it.duration_text ? `在架 ${esc(it.duration_text)}` : '在架时长未知';
+    const isFast = typeof it.duration_seconds === 'number' && it.duration_seconds <= 7200;
+    const confLbl = it.sale_confidence === 'high' ? '高置信·市集直购' : '中置信·下架无重挂';
+    saleBannerHtml = `<div class="sold-banner"><span>${isFast ? '⚡ 爆款疑似已售' : '💰 疑似已售'} · ${dur}</span><span style="font-size:11px;font-weight:600;opacity:0.9">${confLbl}${it.sold_at ? ` · ${esc(fmtTime(it.sold_at))}` : ''}</span></div>`;
+  } else if (saleStatus === 'relisted') {
+    const newPrice = it.relist_price_text ? ` → 新价 ${esc(it.relist_price_text)}` : '';
+    saleBannerHtml = `<div class="sold-banner relisted"><span>🔄 疑似改价重挂${newPrice}</span><span style="font-size:11px;font-weight:600">${it.sold_at ? esc(fmtTime(it.sold_at)) : ''}</span></div>`;
+  } else if (saleStatus === 'delisted') {
+    saleBannerHtml = `<div class="sold-banner delisted"><span>📦 批量下架 / 离线（已排除售出误判）</span><span style="font-size:11px">${it.sold_at ? esc(fmtTime(it.sold_at)) : ''}</span></div>`;
+  } else if (saleStatus === 'active') {
+    statusBadgeHtml = `<span class="pill green" style="padding:1px 7px;font-size:11px">🟢 在售</span>`;
+  }
+  const extraCardCls = `${sniperHits.length ? ' sniper-hit' : ''}${saleStatus === 'sold' ? ' is-sold' : ''}`;
   return `
-    <div class="item-card r-${esc(rarity)}${sniperHits.length ? ' sniper-hit' : ''}">
+    <div class="item-card r-${esc(rarity)}${extraCardCls}">
       <div class="item-icon">${iconHtml}</div>
       <div class="item-body">
         <div class="item-head">
@@ -1034,11 +1120,13 @@ function renderItemCard(it, showSeller = true) {
         </div>
         <div class="item-meta">
           <span class="pill" style="padding:1px 7px;font-size:11px">${esc(rarity)}</span>
+          ${statusBadgeHtml}
           ${it.ilvl ? `<span>物等 ${esc(it.ilvl)}</span>` : ''}
           ${it.corrupted ? `<span class="pill red" style="padding:1px 7px;font-size:11px">已腐化</span>` : ''}
           ${it.price_dropped ? `<span class="pill green" style="padding:1px 7px;font-size:11px">📉 降价 -${esc(it.price_drop_pct || '')}%${it.old_price_text ? ` · 原 ${esc(it.old_price_text)}` : ''}</span>` : ''}
           <span>${esc(it.method || '')} · ${esc(fmtTime(it.indexed))}</span>
         </div>
+        ${saleBannerHtml}
         ${sniperHtml}
         ${modsHtml ? `<div class="mod-list">${modsHtml}</div>` : ''}
         <div class="item-foot">${sellerHtml}${linkHtml}</div>
@@ -1099,7 +1187,10 @@ async function loadOverview() {
   document.getElementById('statRate').textContent = d.rates.divine_in_exalted > 0 ? `1 D ≈ ${d.rates.divine_in_exalted} E` : '暂无汇率';
   document.getElementById('statChaosRate').textContent = d.rates.divine_in_chaos > 0 ? `1 D ≈ ${d.rates.divine_in_chaos} C` : (d.region === 'cn' ? '国服可在配置填参考汇率' : '-');
   document.getElementById('statSubs').textContent = `${d.total_subscriptions} 个会话`;
-  document.getElementById('statNotified').textContent = `累计推送：${d.total_notified} 件`;
+  const totalSold = Number(d.total_sold || 0);
+  document.getElementById('statNotified').textContent = `累计推送：${d.total_notified} 件 · 疑似成交：${totalSold} 件`;
+  const soldTabBtn = document.getElementById('tabBtnSold');
+  if (soldTabBtn) soldTabBtn.textContent = totalSold > 0 ? `💰 疑似成交榜 (${totalSold})` : '💰 疑似成交榜';
 
   const sysRows = [
     ['监控总开关', d.monitor_enabled ? '<span class="pill green">运行中</span>' : '<span class="pill red">未开启（在 AstrBot 插件设置开启）</span>'],
@@ -1111,6 +1202,7 @@ async function loadOverview() {
     ['智能冷号降频', coldCount > 0 ? `<span class="pill cyan">🧊 当前 ${coldCount} 个 0 货冷号处于低频省限流模式</span>` : '<span class="pill green">全部在售活跃轮询</span>'],
     ['关键词狙击规则', stateSniperKeywords.length ? `<span class="pill gold">🎯 已配置 ${stateSniperKeywords.length} 个词条（${esc(stateSniperKeywords.slice(0, 6).join('、'))}${stateSniperKeywords.length > 6 ? '…' : ''}）</span>` : '<span class="pill">未设置（可在实时上架流配置）</span>'],
     ['大幅降价捡漏提醒', d.price_drop_alert_enabled ? `<span class="pill green">已开启（降幅 ≥ ${d.price_drop_min_percent || 15}% 推送）</span>` : '<span class="pill">未开启</span>'],
+    ['疑似售出 & 爆款提醒', d.fast_sell_alert_enabled ? `<span class="pill green">面板追踪 + QQ 秒卖推送（≥ ${d.fast_sell_min_divine || 10}D 且 ≤ ${d.fast_sell_max_minutes || 120} 分钟）</span>` : '<span class="pill cyan">面板自动追踪中（QQ 秒卖推送可在插件设置开启）</span>'],
     ['搜索限流状态', esc(d.rate_limit_search)],
     ['详情限流状态', esc(d.rate_limit_fetch)],
     ['实时连接模式', d.live_enabled ? (d.live_error ? `<span style="color:var(--red)">${esc(d.live_error)}</span>` : `在线 ${d.active_live_count} 人`) : '已关闭（默认使用 POESESSID 持续轮询）'],
@@ -1119,8 +1211,9 @@ async function loadOverview() {
   document.getElementById('systemDetails').innerHTML = sysRows
     .map(([k, v]) => `<div class="kv-row"><span>${k}</span><span>${v}</span></div>`).join('');
 
-  ['feedGroup', 'targetGroupFilter'].forEach(selId => {
+  ['feedGroup', 'soldGroup', 'targetGroupFilter'].forEach(selId => {
     const sel = document.getElementById(selId);
+    if (!sel) return;
     const prev = sel.value;
     sel.innerHTML = '<option value="">全部分组</option>' + d.groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
     sel.value = prev;
@@ -1130,10 +1223,13 @@ async function loadOverview() {
 async function loadTargets() {
   const list = await apiGet('targets');
   stateTargets = Array.isArray(list) ? list : [];
-  const acctSel = document.getElementById('feedAccount');
-  const prev = acctSel.value;
-  acctSel.innerHTML = '<option value="">全部主播</option>' + stateTargets.map(t => `<option value="${esc(t.key)}">${esc(t.display_name)}</option>`).join('');
-  acctSel.value = prev;
+  ['feedAccount', 'soldAccount'].forEach(selId => {
+    const acctSel = document.getElementById(selId);
+    if (!acctSel) return;
+    const prev = acctSel.value;
+    acctSel.innerHTML = '<option value="">全部主播</option>' + stateTargets.map(t => `<option value="${esc(t.key)}">${esc(t.display_name)}</option>`).join('');
+    acctSel.value = prev;
+  });
   renderTargets();
 }
 
@@ -1405,6 +1501,7 @@ function renderTargetRowHtml(t) {
       <td class="col-thresh">${esc(thresh)}</td>
       <td class="col-cache">
         <div>缓存 ${t.recent_count} / 已推 ${t.total_notified}</div>
+        ${Number(t.total_sold || 0) > 0 ? `<div style="font-size:11.5px;color:var(--green);font-weight:600;margin-top:2px">💰 售出 ${t.total_sold}${t.avg_sold_divine ? ` · 均 ${t.avg_sold_divine}D` : ''}</div>` : ''}
         <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(fmtTime(t.last_checked_at))}</div>
       </td>
       <td class="col-ops">
@@ -1426,6 +1523,12 @@ function sortTargetRows(list, mode) {
       const tb = String(b.last_listing_at || '');
       if (ta !== tb) return tb.localeCompare(ta);
       return Number(b.recent_count || 0) - Number(a.recent_count || 0);
+    });
+  } else if (mode === 'sold_desc') {
+    arr.sort((a, b) => {
+      const diff = Number(b.total_sold || 0) - Number(a.total_sold || 0);
+      if (diff !== 0) return diff;
+      return Number(b.avg_sold_divine || 0) - Number(a.avg_sold_divine || 0);
     });
   } else if (mode === 'cache_desc') {
     arr.sort((a, b) => {
@@ -1678,6 +1781,7 @@ async function loadFeed() {
   const o = document.getElementById('feedOwner') ? document.getElementById('feedOwner').value : '';
   const a = document.getElementById('feedAccount').value;
   const r = document.getElementById('feedRarity').value;
+  const st = document.getElementById('feedStatus') ? document.getElementById('feedStatus').value : '';
   const cur = document.getElementById('feedCurrency').value;
   const sort = document.getElementById('feedSort').value || 'time_desc';
   const minDiv = document.getElementById('feedMinDiv').value.trim();
@@ -1686,6 +1790,7 @@ async function loadFeed() {
   if (o) params.owner = o;
   if (a) params.account = a;
   if (r) params.rarity = r;
+  if (st) params.status = st;
   if (cur) params.currency = cur;
   if (sort) params.sort = sort;
   if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
@@ -1705,6 +1810,96 @@ async function loadFeed() {
   const grid = document.getElementById('feedGrid');
   if (!items.length) {
     grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无符合筛选条件的上架物品记录。可放宽筛选条件，或添加监控目标后点「立即拉取」。</div>';
+    return;
+  }
+  grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
+}
+
+let _soldDebounceTimer = null;
+function debouncedLoadSold() {
+  clearTimeout(_soldDebounceTimer);
+  _soldDebounceTimer = setTimeout(() => loadSold(), 250);
+}
+
+function syncSoldControls() {
+  const sortVal = (document.getElementById('soldSort') && document.getElementById('soldSort').value) || 'sold_desc';
+  ['sold_desc', 'duration_asc', 'price_desc'].forEach(k => {
+    const el = document.getElementById('schip-' + k);
+    if (el) el.classList.toggle('active', sortVal === k);
+  });
+  const hc = document.getElementById('schip-high');
+  if (hc) hc.classList.toggle('active', !!stateSoldHighConf);
+  const fo = document.getElementById('schip-fast');
+  if (fo) fo.classList.toggle('active', !!stateSoldFastOnly);
+  const rl = document.getElementById('schip-relist');
+  if (rl) rl.classList.toggle('active', !!stateSoldIncludeRelisted);
+}
+
+function setSoldSort(mode) {
+  const sel = document.getElementById('soldSort');
+  if (sel) sel.value = mode;
+  syncSoldControls();
+  loadSold();
+}
+
+function toggleSoldHighConf() {
+  stateSoldHighConf = !stateSoldHighConf;
+  syncSoldControls();
+  loadSold();
+}
+
+function toggleSoldFastOnly() {
+  stateSoldFastOnly = !stateSoldFastOnly;
+  syncSoldControls();
+  loadSold();
+}
+
+function toggleSoldRelisted() {
+  stateSoldIncludeRelisted = !stateSoldIncludeRelisted;
+  syncSoldControls();
+  loadSold();
+}
+
+async function loadSold() {
+  syncSoldControls();
+  const params = {};
+  const q = document.getElementById('soldSearch') ? document.getElementById('soldSearch').value.trim() : '';
+  const g = document.getElementById('soldGroup') ? document.getElementById('soldGroup').value : '';
+  const a = document.getElementById('soldAccount') ? document.getElementById('soldAccount').value : '';
+  const sort = document.getElementById('soldSort') ? document.getElementById('soldSort').value : 'sold_desc';
+  const minDiv = document.getElementById('soldMinDiv') ? document.getElementById('soldMinDiv').value.trim() : '';
+  if (q) params.q = q;
+  if (g) params.group = g;
+  if (a) params.account = a;
+  if (sort) params.sort = sort;
+  if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
+  if (stateSoldHighConf) params.confidence = 'high';
+  if (stateSoldFastOnly) params.fast_only = '1';
+  if (stateSoldIncludeRelisted) params.include_relisted = '1';
+
+  const res = await apiGet('sold', params);
+  const items = (res && res.items) ? res.items : [];
+  const total = (res && typeof res.total === 'number') ? res.total : items.length;
+  const st = (res && res.stats) ? res.stats : {};
+
+  const elTot = document.getElementById('soldKpiTotal');
+  const elFast = document.getElementById('soldKpiFast');
+  const elHigh = document.getElementById('soldKpiHigh');
+  const elAvg = document.getElementById('soldKpiAvgDur');
+  const elTop = document.getElementById('soldKpiTop');
+  if (elTot) elTot.textContent = `${st.total_sold || 0} 件`;
+  if (elFast) elFast.textContent = `${st.fast_sell_count || 0} 件`;
+  if (elHigh) elHigh.textContent = `${st.high_conf_count || 0} 件`;
+  if (elAvg) elAvg.textContent = st.avg_duration_text || '-';
+  if (elTop) elTop.textContent = Number(st.top_divine || 0) > 0 ? `${st.top_divine} D` : '-';
+
+  const metaEl = document.getElementById('soldCountMeta');
+  if (metaEl) metaEl.textContent = `共 ${total} 件`;
+
+  const grid = document.getElementById('soldGrid');
+  if (!grid) return;
+  if (!items.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无已确认的疑似成交记录。监控运行 2 轮以上后，主播市集直购中被买走的装备会自动记录并计算在架存活时长。</div>';
     return;
   }
   grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
@@ -2138,7 +2333,7 @@ async function refreshLeagueNow() {
 
 async function refreshAll() {
   try {
-    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSubscriptions(), loadSessions()]);
+    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSold(), loadSubscriptions(), loadSessions()]);
   } catch (e) {
     if (e.message !== '需要登录') showToast('刷新异常：' + e.message);
   }

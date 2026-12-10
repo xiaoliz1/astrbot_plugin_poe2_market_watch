@@ -83,6 +83,24 @@
     "default": 15,
     "hint": "例如设为 15 表示同一件装备从 200 神圣石降到 ≤170 神圣石（降幅 ≥15%）时触发推送。"
   },
+  "fast_sell_alert_enabled": {
+    "type": "bool",
+    "description": "开启「爆款秒卖」QQ 推送提醒（默认关闭，后台面板始终自动追踪全部疑似售出）",
+    "default": false,
+    "hint": "开启后，当高价装备在较短时间内从市集消失且判定为高置信度疑似售出时，额外向 QQ 推送一条「🔥爆款秒卖」情报。"
+  },
+  "fast_sell_min_divine": {
+    "type": "float",
+    "description": "触发爆款秒卖 QQ 提醒的最低标价（神圣石，默认 10）",
+    "default": 10.0,
+    "hint": "仅当疑似售出装备的标价 ≥ 该神圣石数值时才推送爆款秒卖 QQ 提醒。"
+  },
+  "fast_sell_max_minutes": {
+    "type": "int",
+    "description": "触发爆款秒卖 QQ 提醒的最长在架时间（分钟，默认 120）",
+    "default": 120,
+    "hint": "仅当装备从上架到疑似售出的存活时长 ≤ 该分钟数时才视为秒卖爆款并推送 QQ。"
+  },
   "max_details_per_notice": {
     "type": "int",
     "description": "单条通知最多展开几件物品详情（1-10）",

@@ -68,6 +68,11 @@ def format_single_listing_lines(
     sniper_hits = listing.get("sniper_hits") or []
     if sniper_hits:
         lines.append(f"   🎯 狙击命中：{' / '.join(str(x) for x in sniper_hits[:5])}")
+    if listing.get("sale_status") == "sold":
+        dur = str(listing.get("duration_text") or "").strip()
+        conf = "高置信直购" if listing.get("sale_confidence") == "high" else "疑似已售"
+        dur_part = f" · 在架 {dur}" if dur else ""
+        lines.append(f"   💰 {conf}{dur_part}")
 
     price_str = format_price_with_estimate(listing)
     if listing.get("price_dropped") and listing.get("old_price_text"):
@@ -101,6 +106,9 @@ def format_listing_notification(
     if source_mode == "price_drop":
         badge = "📉降价捡漏"
         action_text = f"降价 {len(listings)} 件物品"
+    elif source_mode == "fast_sell":
+        badge = "🔥爆款秒卖"
+        action_text = f"疑似快速售出 {len(listings)} 件热门装备"
     else:
         badge = "⚡实时" if source_mode == "live" else "🔄轮询"
         action_text = f"新上架 {len(listings)} 件物品"

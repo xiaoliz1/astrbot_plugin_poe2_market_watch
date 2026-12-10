@@ -23,6 +23,7 @@ from .streamer_profiles import normalize_twitch_url
 SEEN_IDS_LIMIT = 2000
 RECENT_LISTINGS_LIMIT = 20
 KNOWN_PRICES_LIMIT = 400
+SOLD_HISTORY_LIMIT = 40
 COLD_STREAK_THRESHOLD = 3
 DEFAULT_GROUP = "默认分组"
 
@@ -60,12 +61,15 @@ class WatchTarget:
     baseline_ready: bool = False
     seen_ids: list[str] = field(default_factory=list)
     recent_listings: list[dict[str, Any]] = field(default_factory=list)
+    sold_listings: list[dict[str, Any]] = field(default_factory=list)
+    missing_streaks: dict[str, int] = field(default_factory=dict)
     known_prices: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_query_id: str = ""
     last_checked_at: str | None = None
     last_listing_at: str | None = None
     last_error: str | None = None
     total_notified: int = 0
+    total_sold: int = 0
     empty_streak: int = 0
 
     @property
@@ -88,9 +92,12 @@ class WatchTarget:
         self.baseline_ready = False
         self.seen_ids = []
         self.recent_listings = []
+        self.sold_listings = []
+        self.missing_streaks = {}
         self.known_prices = {}
         self.last_query_id = ""
         self.last_error = None
+        self.total_sold = 0
         self.empty_streak = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -112,12 +119,15 @@ class WatchTarget:
             "baseline_ready": bool(self.baseline_ready),
             "seen_ids": self.seen_ids[:SEEN_IDS_LIMIT],
             "recent_listings": self.recent_listings[:RECENT_LISTINGS_LIMIT],
+            "sold_listings": self.sold_listings[:SOLD_HISTORY_LIMIT],
+            "missing_streaks": dict(list(self.missing_streaks.items())[:RECENT_LISTINGS_LIMIT * 2]),
             "known_prices": dict(list(self.known_prices.items())[-KNOWN_PRICES_LIMIT:]),
             "last_query_id": self.last_query_id,
             "last_checked_at": self.last_checked_at,
             "last_listing_at": self.last_listing_at,
             "last_error": self.last_error,
             "total_notified": int(self.total_notified or 0),
+            "total_sold": int(self.total_sold or 0),
             "empty_streak": int(self.empty_streak or 0),
         }
 
@@ -140,6 +150,23 @@ class WatchTarget:
             if isinstance(recent_raw, list)
             else []
         )
+        sold_raw = payload.get("sold_listings", [])
+        sold = (
+            [x for x in sold_raw if isinstance(x, dict)][:SOLD_HISTORY_LIMIT]
+            if isinstance(sold_raw, list)
+            else []
+        )
+        ms_raw = payload.get("missing_streaks", {})
+        missing_streaks: dict[str, int] = {}
+        if isinstance(ms_raw, dict):
+            for k, v in list(ms_raw.items())[: RECENT_LISTINGS_LIMIT * 2]:
+                if isinstance(k, str) and k:
+                    try:
+                        cnt = int(v or 0)
+                    except (TypeError, ValueError):
+                        cnt = 0
+                    if cnt > 0:
+                        missing_streaks[k] = cnt
         kp_raw = payload.get("known_prices", {})
         known_prices: dict[str, dict[str, Any]] = {}
         if isinstance(kp_raw, dict):
@@ -172,6 +199,8 @@ class WatchTarget:
             baseline_ready=bool(payload.get("baseline_ready", False)),
             seen_ids=seen,
             recent_listings=recent,
+            sold_listings=sold,
+            missing_streaks=missing_streaks,
             known_prices=known_prices,
             last_query_id=str(payload.get("last_query_id", "") or "").strip(),
             last_checked_at=str(payload["last_checked_at"])
@@ -182,6 +211,7 @@ class WatchTarget:
             else None,
             last_error=str(payload["last_error"]) if payload.get("last_error") else None,
             total_notified=int(payload.get("total_notified", 0) or 0),
+            total_sold=max(0, int(payload.get("total_sold", 0) or 0)),
             empty_streak=max(0, int(payload.get("empty_streak", 0) or 0)),
         )
 
@@ -555,3 +585,100 @@ def match_sniper_keywords(
         if token and token.casefold() in haystack:
             hits.append(token)
     return hits
+
+
+def format_duration_zh(seconds: int | float | None) -> str:
+    """Format listing lifetime in Simplified Chinese (e.g. ``18分钟``, ``2小时15分``)."""
+    if seconds is None:
+        return ""
+    try:
+        secs = max(0, int(seconds))
+    except (TypeError, ValueError):
+        return ""
+    if secs < 60:
+        return "<1分钟"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}分钟"
+    hours = mins // 60
+    rem_mins = mins % 60
+    if hours < 24:
+        return f"{hours}小时{rem_mins}分" if rem_mins else f"{hours}小时"
+    days = hours // 24
+    rem_hours = hours % 24
+    return f"{days}天{rem_hours}小时" if rem_hours else f"{days}天"
+
+
+def compute_listing_duration_seconds(
+    indexed_iso: str | None, gone_iso: str | None
+) -> int | None:
+    """Return elapsed seconds between ``indexed_iso`` and ``gone_iso`` (or None if invalid)."""
+    from datetime import datetime, timezone
+
+    raw_start = str(indexed_iso or "").strip()
+    raw_end = str(gone_iso or "").strip()
+    if not raw_start or not raw_end:
+        return None
+    try:
+        s_norm = raw_start[:-1] + "+00:00" if raw_start.endswith("Z") else raw_start
+        e_norm = raw_end[:-1] + "+00:00" if raw_end.endswith("Z") else raw_end
+        dt_start = datetime.fromisoformat(s_norm)
+        dt_end = datetime.fromisoformat(e_norm)
+        if dt_start.tzinfo is None:
+            dt_start = dt_start.replace(tzinfo=timezone.utc)
+        if dt_end.tzinfo is None:
+            dt_end = dt_end.replace(tzinfo=timezone.utc)
+        return max(0, int((dt_end - dt_start).total_seconds()))
+    except ValueError:
+        return None
+
+
+def is_likely_relist(
+    old_item: dict[str, Any], candidates: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Detect whether a disappeared item was relisted/repriced under a new listing ID."""
+    old_id = str(old_item.get("id", "") or "")
+    old_type = str(old_item.get("raw_type") or old_item.get("item_name") or "").strip().casefold()
+    old_name = str(old_item.get("raw_name") or "").strip().casefold()
+    old_ilvl = old_item.get("ilvl")
+    old_mods = {
+        str(m).strip().casefold()
+        for m in (old_item.get("mods") or [])
+        if str(m).strip()
+    }
+    old_indexed = str(old_item.get("indexed") or "")
+
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        cid = str(cand.get("id", "") or "")
+        if not cid or cid == old_id:
+            continue
+        cand_type = str(cand.get("raw_type") or cand.get("item_name") or "").strip().casefold()
+        if not old_type or cand_type != old_type:
+            continue
+        cand_ilvl = cand.get("ilvl")
+        if old_ilvl is not None and cand_ilvl is not None and old_ilvl != cand_ilvl:
+            continue
+        cand_indexed = str(cand.get("indexed") or "")
+        # A relist must be indexed at or after the original listing (when timestamps exist).
+        if old_indexed and cand_indexed and cand_indexed < old_indexed:
+            continue
+
+        cand_name = str(cand.get("raw_name") or "").strip().casefold()
+        if old_name and cand_name and old_name == cand_name:
+            # Rare/Unique items with exact same name + base type + ilvl: verify mods if rare.
+            if old_item.get("rarity_zh") != "传奇" or not old_mods:
+                return cand
+
+        cand_mods = {
+            str(m).strip().casefold()
+            for m in (cand.get("mods") or [])
+            if str(m).strip()
+        }
+        if old_mods and cand_mods:
+            inter = len(old_mods & cand_mods)
+            union = len(old_mods | cand_mods)
+            if union > 0 and (inter / union) >= 0.6:
+                return cand
+    return None

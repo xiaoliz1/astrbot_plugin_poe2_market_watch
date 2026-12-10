@@ -18,8 +18,12 @@ from .models import (
     KNOWN_PRICES_LIMIT,
     RECENT_LISTINGS_LIMIT,
     SEEN_IDS_LIMIT,
+    SOLD_HISTORY_LIMIT,
     ChatSubscription,
     WatchTarget,
+    compute_listing_duration_seconds,
+    format_duration_zh,
+    is_likely_relist,
     listing_meets_threshold,
     match_sniper_keywords,
     normalize_fetched_listing,
@@ -47,6 +51,10 @@ MAX_NEW_FETCH_PER_CYCLE = 20
 LIVE_MAX_HARD_CAP = 18
 PRICE_DROP_CHECK_INTERVAL_SECONDS = 300.0
 COLD_RECHECK_SECONDS = 600.0
+MISSING_CONFIRM_POLLS = 2
+BULK_DELIST_COUNT = 5
+BULK_DELIST_RATIO = 0.5
+GGG_SEARCH_TRUNCATION_LIMIT = 100
 
 
 class MarketMonitorEngine:
@@ -84,6 +92,7 @@ class MarketMonitorEngine:
         self._active_live_keys: set[str] = set()
         self._target_locks: dict[str, asyncio.Lock] = {}
         self._last_price_check_at: dict[str, float] = {}
+        self._first_missing_at: dict[tuple[str, str], str] = {}
         self._stopped = False
 
         self.session_invalid = False
@@ -780,6 +789,7 @@ class MarketMonitorEngine:
             )
             query_id = ""
             item_ids: list[str] = []
+            total_count = 0
             session_id = ""
             search_ok = False
             league_retried = False
@@ -793,7 +803,7 @@ class MarketMonitorEngine:
                     )
                     return ""
                 try:
-                    query_id, item_ids, _total = (
+                    query_id, item_ids, total_count = (
                         await self.client.search_account_listings(
                             ctx.league,
                             account_name,
@@ -940,6 +950,8 @@ class MarketMonitorEngine:
                             raw_entries=refreshed_entries,
                             detect_drops=price_drop_enabled,
                             replace_recent=refresh_recent,
+                            all_current_ids=item_ids,
+                            total_count=total_count,
                         )
                         return query_id
                 await self._record_target_checked(
@@ -947,6 +959,9 @@ class MarketMonitorEngine:
                     scoped_league=scoped_league,
                     query_id=query_id,
                     has_items=bool(item_ids),
+                    all_current_ids=item_ids,
+                    total_count=total_count,
+                    ctx=ctx,
                 )
                 return query_id
 
@@ -995,8 +1010,168 @@ class MarketMonitorEngine:
                 all_current_ids=item_ids,
                 raw_new_entries=raw_entries,
                 source_mode=source_mode,
+                total_count=total_count,
             )
             return query_id
+
+    def _detect_disappearances_locked(
+        self,
+        *,
+        target: WatchTarget,
+        all_current_ids: list[str] | None,
+        total_count: int,
+        newly_fetched_items: list[dict[str, Any]],
+        now_iso: str,
+    ) -> list[dict[str, Any]]:
+        """Infer likely sold / relisted / delisted items with 4-layer anti-false-positive guards.
+
+        Must be called while holding ``self._state_lock``.
+        Returns newly confirmed ``sale_status == 'sold'`` items.
+        """
+        if all_current_ids is None or not target.baseline_ready:
+            return []
+
+        current_set = set(all_current_ids)
+        active_ids = {
+            str(it.get("id") or "")
+            for it in target.recent_listings
+            if isinstance(it, dict) and it.get("id")
+        }
+        # Reset streaks for items still visible, and prune obsolete IDs.
+        for iid in list(target.missing_streaks.keys()):
+            if iid in current_set or iid not in active_ids:
+                target.missing_streaks.pop(iid, None)
+                self._first_missing_at.pop((target.key, iid), None)
+
+        # Guard 1: Truncation protection — GGG returns at most 100 IDs per search.
+        effective_total = max(int(total_count or 0), len(all_current_ids))
+        if (
+            effective_total > len(all_current_ids)
+            or len(all_current_ids) >= GGG_SEARCH_TRUNCATION_LIMIT
+        ):
+            return []
+
+        if not target.recent_listings:
+            return []
+
+        # Guard 2: 2-poll consecutive disappearance confirmation.
+        confirmed_items: list[dict[str, Any]] = []
+        for item in target.recent_listings:
+            if not isinstance(item, dict):
+                continue
+            iid = str(item.get("id") or "")
+            if not iid or iid in current_set:
+                continue
+            streak = int(target.missing_streaks.get(iid, 0)) + 1
+            target.missing_streaks[iid] = streak
+            if (target.key, iid) not in self._first_missing_at:
+                self._first_missing_at[(target.key, iid)] = now_iso
+            if streak >= MISSING_CONFIRM_POLLS:
+                confirmed_items.append(item)
+
+        if not confirmed_items:
+            return []
+
+        # Guard 3: Bulk delist / offline stash protection.
+        active_pool = len(target.recent_listings)
+        is_bulk_delist = (len(confirmed_items) >= BULK_DELIST_COUNT) or (
+            active_pool >= 4
+            and (len(confirmed_items) / float(active_pool)) > BULK_DELIST_RATIO
+        )
+
+        # Guard 4: Relist / reprice matching against newly listed & active items.
+        relist_candidates = list(newly_fetched_items) + [
+            it
+            for it in target.recent_listings
+            if isinstance(it, dict) and str(it.get("id") or "") in current_set
+        ]
+
+        confirmed_ids: set[str] = set()
+        recorded_gone: list[dict[str, Any]] = []
+        newly_sold: list[dict[str, Any]] = []
+
+        for item in confirmed_items:
+            iid = str(item.get("id") or "")
+            confirmed_ids.add(iid)
+            gone_at = self._first_missing_at.pop((target.key, iid), now_iso)
+            target.missing_streaks.pop(iid, None)
+            dur_secs = compute_listing_duration_seconds(item.get("indexed"), gone_at)
+
+            entry = dict(item)
+            entry["sold_at"] = gone_at
+            entry["duration_seconds"] = dur_secs
+            entry["duration_text"] = format_duration_zh(dur_secs)
+
+            if is_bulk_delist:
+                entry["sale_status"] = "delisted"
+                entry["sale_confidence"] = "low"
+            else:
+                relist_match = is_likely_relist(item, relist_candidates)
+                if relist_match is not None:
+                    entry["sale_status"] = "relisted"
+                    entry["sale_confidence"] = "medium"
+                    entry["relist_price_text"] = str(relist_match.get("price_text") or "")
+                    entry["relist_id"] = str(relist_match.get("id") or "")
+                else:
+                    entry["sale_status"] = "sold"
+                    method_str = str(item.get("method") or "")
+                    is_instant = (
+                        "直购" in method_str
+                        or "securable" in method_str.casefold()
+                        or "merchant" in method_str.casefold()
+                    )
+                    entry["sale_confidence"] = "high" if is_instant else "medium"
+                    target.total_sold = int(target.total_sold or 0) + 1
+                    newly_sold.append(entry)
+
+            recorded_gone.append(entry)
+
+        target.recent_listings = [
+            it
+            for it in target.recent_listings
+            if str(it.get("id") or "") not in confirmed_ids
+        ]
+        existing_sold = [
+            it
+            for it in target.sold_listings
+            if isinstance(it, dict) and str(it.get("id") or "") not in confirmed_ids
+        ]
+        target.sold_listings = (recorded_gone + existing_sold)[:SOLD_HISTORY_LIMIT]
+        return newly_sold
+
+    async def _maybe_dispatch_fast_sell(
+        self,
+        *,
+        target_key: str,
+        target_snapshot: WatchTarget,
+        subs_snapshot: list[ChatSubscription],
+        newly_sold: list[dict[str, Any]],
+        ctx: LeagueContext | None,
+    ) -> None:
+        """Optionally push QQ alert when a high-value item sells quickly."""
+        if not newly_sold or not subs_snapshot or ctx is None:
+            return
+        if not self._bool_cfg("fast_sell_alert_enabled", False):
+            return
+        min_div = self._float_cfg("fast_sell_min_divine", 10.0)
+        max_secs = self._int_cfg("fast_sell_max_minutes", 120, 5, 1440) * 60
+        fast_items = [
+            it
+            for it in newly_sold
+            if it.get("sale_status") == "sold"
+            and isinstance(it.get("duration_seconds"), int)
+            and it["duration_seconds"] <= max_secs
+            and listing_meets_threshold(it, min_div, "divine", ctx.rates)
+        ]
+        if fast_items:
+            await self._dispatch_notifications(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                items=fast_items,
+                ctx=ctx,
+                source_mode="fast_sell",
+            )
 
     async def _record_target_error(self, target_key: str, message: str) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1015,8 +1190,14 @@ class MarketMonitorEngine:
         scoped_league: str,
         query_id: str,
         has_items: bool = True,
+        all_current_ids: list[str] | None = None,
+        total_count: int = 0,
+        ctx: LeagueContext | None = None,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        newly_sold: list[dict[str, Any]] = []
+        target_snapshot: WatchTarget | None = None
+        subs_snapshot: list[ChatSubscription] = []
         async with self._state_lock:
             target = self.targets.get(target_key)
             if target is None:
@@ -1026,13 +1207,35 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            newly_sold = self._detect_disappearances_locked(
+                target=target,
+                all_current_ids=all_current_ids,
+                total_count=total_count,
+                newly_fetched_items=[],
+                now_iso=now_iso,
+            )
             if has_items:
                 target.empty_streak = 0
             else:
                 target.empty_streak = min(999, int(target.empty_streak or 0) + 1)
                 if target.empty_streak >= COLD_STREAK_THRESHOLD:
                     target.recent_listings = []
+            if newly_sold:
+                target_snapshot = copy.deepcopy(target)
+                subs_snapshot = [
+                    copy.deepcopy(sub)
+                    for sub in self.subscriptions.values()
+                    if sub.matches_target(target)
+                ]
             await self._persist_state()
+        if newly_sold and target_snapshot is not None:
+            await self._maybe_dispatch_fast_sell(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                newly_sold=newly_sold,
+                ctx=ctx,
+            )
 
     async def _process_seen_price_updates(
         self,
@@ -1043,12 +1246,15 @@ class MarketMonitorEngine:
         raw_entries: list[dict[str, Any]],
         detect_drops: bool = True,
         replace_recent: bool = False,
+        all_current_ids: list[str] | None = None,
+        total_count: int = 0,
     ) -> None:
         """Refresh seen listings' prices and fire price-drop notifications when triggered."""
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
         min_drop_pct = self._int_cfg("price_drop_min_percent", 15, 1, 90)
         dropped_items: list[dict[str, Any]] = []
+        newly_sold: list[dict[str, Any]] = []
 
         async with self._state_lock:
             target = self.targets.get(target_key)
@@ -1124,6 +1330,14 @@ class MarketMonitorEngine:
                     extras = [n for n in dropped_items if n["id"] not in existing_recent_ids]
                     target.recent_listings = (extras + updated_recent)[:RECENT_LISTINGS_LIMIT]
 
+            newly_sold = self._detect_disappearances_locked(
+                target=target,
+                all_current_ids=all_current_ids,
+                total_count=total_count,
+                newly_fetched_items=[],
+                now_iso=now_iso,
+            )
+
             target_snapshot = copy.deepcopy(target)
             subs_snapshot = [
                 copy.deepcopy(sub)
@@ -1140,6 +1354,14 @@ class MarketMonitorEngine:
                 items=dropped_items,
                 ctx=ctx,
                 source_mode="price_drop",
+            )
+        if newly_sold and subs_snapshot:
+            await self._maybe_dispatch_fast_sell(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                newly_sold=newly_sold,
+                ctx=ctx,
             )
 
     async def _refresh_recent_cache(
@@ -1220,6 +1442,7 @@ class MarketMonitorEngine:
         all_current_ids: list[str],
         raw_new_entries: list[dict[str, Any]],
         source_mode: str,
+        total_count: int = 0,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
@@ -1288,6 +1511,16 @@ class MarketMonitorEngine:
             target.seen_ids = merged_seen
             target.baseline_ready = True
 
+            newly_sold: list[dict[str, Any]] = []
+            if source_mode != "live":
+                newly_sold = self._detect_disappearances_locked(
+                    target=target,
+                    all_current_ids=all_current_ids,
+                    total_count=total_count,
+                    newly_fetched_items=normalized_new,
+                    now_iso=now_iso,
+                )
+
             if normalized_new or updated_seen_by_id:
                 new_ids_set = {n["id"] for n in normalized_new}
                 refreshed_old = [
@@ -1324,6 +1557,14 @@ class MarketMonitorEngine:
                 items=dropped_seen,
                 ctx=ctx,
                 source_mode="price_drop",
+            )
+        if subs_snapshot and newly_sold:
+            await self._maybe_dispatch_fast_sell(
+                target_key=target_key,
+                target_snapshot=target_snapshot,
+                subs_snapshot=subs_snapshot,
+                newly_sold=newly_sold,
+                ctx=ctx,
             )
 
     async def _dispatch_notifications(
@@ -1435,6 +1676,9 @@ class MarketMonitorEngine:
                 if source_mode == "price_drop":
                     mode_label = "狙击·降价" if all_chat_hits else "降价捡漏"
                     subtitle = f"{srv_lbl} · 赛季：{league}  ·  降价提醒 {len(chat_items)} 件物品"
+                elif source_mode == "fast_sell":
+                    mode_label = "爆款秒卖"
+                    subtitle = f"{srv_lbl} · 赛季：{league}  ·  疑似快速售出 {len(chat_items)} 件"
                 else:
                     mode_label = (
                         "狙击命中"

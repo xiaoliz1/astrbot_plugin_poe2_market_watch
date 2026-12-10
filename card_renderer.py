@@ -693,6 +693,26 @@ def render_market_card_png(
                 radius=5,
             )
             mx += sw + 8
+        if item.get("sale_status") == "sold":
+            dur = str(item.get("duration_text") or "").strip()
+            sold_lbl = f"疑似已售·{dur}" if dur else "疑似已售"
+            max_slw = max(84, px0 - mx - 14)
+            while len(sold_lbl) > 5 and _text_width(draw, sold_lbl, font_mod_tag) + 18 > max_slw:
+                sold_lbl = sold_lbl[:-2] + "…"
+            slw, _ = _draw_pill(
+                draw,
+                mx,
+                meta_y,
+                sold_lbl,
+                font_mod_tag,
+                bg=(24, 58, 44),
+                fg=(118, 245, 186),
+                border=(62, 184, 128),
+                pad_x=8,
+                pad_y=2,
+                radius=5,
+            )
+            mx += slw + 8
 
         method = str(item.get("method") or "市集上架")
         when = format_listing_time(item.get("indexed"))

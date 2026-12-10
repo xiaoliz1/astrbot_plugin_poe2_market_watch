@@ -133,6 +133,7 @@ class MarketWatchWebServer:
         app.router.add_post("/api/targets/check", self.handle_check_target)
 
         app.router.add_get("/api/feed", self.handle_feed)
+        app.router.add_get("/api/sold", self.handle_sold)
         app.router.add_post("/api/lookup", self.handle_lookup)
         app.router.add_get("/api/sniper", self.handle_get_sniper)
         app.router.add_post("/api/sniper/set", self.handle_set_sniper)
@@ -322,6 +323,39 @@ class MarketWatchWebServer:
                 min_divine=min_divine,
                 owner=request.query.get("owner", ""),
                 sniper_only=sniper_only,
+                status=request.query.get("status", ""),
+                limit=limit,
+            )
+        )
+
+    async def handle_sold(self, request: web.Request) -> web.Response:
+        try:
+            limit = int(request.query.get("limit", "80") or 80)
+        except ValueError:
+            limit = 80
+        try:
+            min_divine = float(request.query.get("min_divine", "0") or 0)
+        except ValueError:
+            min_divine = 0.0
+        fast_only = str(request.query.get("fast_only", "") or "").strip().casefold() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        include_relisted = str(
+            request.query.get("include_relisted", "") or ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        return self._ok(
+            await self.service.get_sold_feed(
+                group=request.query.get("group", ""),
+                account=request.query.get("account", ""),
+                q=request.query.get("q", ""),
+                confidence=request.query.get("confidence", ""),
+                fast_only=fast_only,
+                include_relisted=include_relisted,
+                min_divine=min_divine,
+                sort=request.query.get("sort", "sold_desc"),
                 limit=limit,
             )
         )

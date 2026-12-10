@@ -11,6 +11,7 @@ from .models import (
     DEFAULT_GROUP,
     WatchTarget,
     clean_account_name,
+    format_duration_zh,
     match_sniper_keywords,
     normalize_account_key,
     normalize_fetched_listing,
@@ -98,6 +99,23 @@ class MarketAdminService:
         )
         effective_twitch = target.twitch_url or default_twitch
         effective_specialty = target.specialty or default_specialty
+        rates = self.plugin._engine.current_rates
+        sold_only = [
+            x
+            for x in target.sold_listings
+            if isinstance(x, dict) and x.get("sale_status") == "sold"
+        ]
+        sold_divs = [
+            d
+            for x in sold_only
+            if (d := self._listing_divine_value(x, rates)) is not None and d < 999999
+        ]
+        fast_sold_count = sum(
+            1
+            for x in sold_only
+            if isinstance(x.get("duration_seconds"), int)
+            and x["duration_seconds"] <= 7200
+        )
         return {
             "key": target.key,
             "account": target.account,
@@ -124,6 +142,10 @@ class MarketAdminService:
             "baseline_ready": target.baseline_ready,
             "seen_count": len(target.seen_ids),
             "recent_count": len(target.recent_listings),
+            "sold_count": len(sold_only),
+            "total_sold": int(target.total_sold or 0),
+            "avg_sold_divine": round(sum(sold_divs) / len(sold_divs), 2) if sold_divs else None,
+            "fast_sold_count": fast_sold_count,
             "total_notified": target.total_notified,
             "empty_streak": int(target.empty_streak or 0),
             "is_cold": bool(target.is_cold),
@@ -211,6 +233,9 @@ class MarketAdminService:
             "poll_interval_seconds": poll_interval,
             "price_drop_alert_enabled": engine._bool_cfg("price_drop_alert_enabled", True),
             "price_drop_min_percent": engine._int_cfg("price_drop_min_percent", 15, 1, 90),
+            "fast_sell_alert_enabled": engine._bool_cfg("fast_sell_alert_enabled", False),
+            "fast_sell_min_divine": engine._float_cfg("fast_sell_min_divine", 10.0),
+            "fast_sell_max_minutes": engine._int_cfg("fast_sell_max_minutes", 120, 5, 1440),
             "rate_limit_search": self.plugin._rate_limiter.status_summary("search"),
             "rate_limit_fetch": self.plugin._rate_limiter.status_summary("fetch"),
             "total_targets": len(targets),
@@ -219,6 +244,7 @@ class MarketAdminService:
             "sniper_keywords": list(getattr(self.plugin, "_sniper_keywords", []) or []),
             "total_subscriptions": len(subs),
             "total_notified": total_notified,
+            "total_sold": sum(int(t.total_sold or 0) for t in targets),
             "groups": groups,
             "warnings": warnings,
         }
@@ -545,6 +571,7 @@ class MarketAdminService:
         min_divine: float = 0.0,
         owner: str = "",
         sniper_only: bool = False,
+        status: str = "",
         limit: int = 60,
     ) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -554,6 +581,7 @@ class MarketAdminService:
         search_q = str(q or "").strip().casefold()
         owner_filter = str(owner or "").strip()
         owner_low = owner_filter.casefold()
+        status_filter = str(status or "").strip().casefold()
         currency_filter = canonical_currency(currency) if str(currency or "").strip() else ""
         sort_mode = str(sort or "time_desc").strip().lower()
         if sort_mode not in {"time_desc", "time_asc", "price_desc", "price_asc"}:
@@ -586,7 +614,16 @@ class MarketAdminService:
                     continue
                 if account_filter and target.key != account_filter:
                     continue
-                for listing in target.recent_listings:
+                source_rows: list[tuple[dict[str, Any], str]] = []
+                if status_filter != "sold":
+                    for row in target.recent_listings:
+                        if isinstance(row, dict):
+                            source_rows.append((row, "active"))
+                if status_filter in {"", "all", "sold"}:
+                    for row in target.sold_listings:
+                        if isinstance(row, dict) and row.get("sale_status") == "sold":
+                            source_rows.append((row, "sold"))
+                for listing, default_status in source_rows:
                     if (
                         rarity_filter
                         and str(listing.get("rarity_zh", "")).casefold() != rarity_filter
@@ -617,6 +654,7 @@ class MarketAdminService:
                         if search_q not in haystack:
                             continue
                     enriched = dict(listing)
+                    enriched["sale_status"] = str(enriched.get("sale_status") or default_status)
                     sniper_hits = match_sniper_keywords(enriched, sniper_keywords)
                     if sniper_hits:
                         sniper_hit_total += 1
@@ -695,6 +733,164 @@ class MarketAdminService:
         if not ok:
             raise AdminApiError("保存狙击关键词失败", status_code=500)
         return {"keywords": cleaned, "count": len(cleaned)}
+
+    async def get_sold_feed(
+        self,
+        *,
+        group: str = "",
+        account: str = "",
+        q: str = "",
+        confidence: str = "",
+        fast_only: bool = False,
+        include_relisted: bool = False,
+        min_divine: float = 0.0,
+        sort: str = "sold_desc",
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        """Return inferred sold / relisted items and hot-seller analytics."""
+        await self.plugin._ensure_state_loaded()
+        group_filter = str(group or "").strip().casefold()
+        account_filter = normalize_account_key(account)
+        search_q = str(q or "").strip().casefold()
+        conf_filter = str(confidence or "").strip().casefold()
+        sort_mode = str(sort or "sold_desc").strip().lower()
+        if sort_mode not in {"sold_desc", "duration_asc", "price_desc"}:
+            sort_mode = "sold_desc"
+        try:
+            min_div_val = max(0.0, float(min_divine or 0.0))
+        except (TypeError, ValueError):
+            min_div_val = 0.0
+        safe_limit = max(1, min(200, int(limit or 80)))
+
+        default_region = self.plugin._engine.configured_region()
+        rates = self.plugin._engine.current_rates
+        sniper_keywords = list(getattr(self.plugin, "_sniper_keywords", []) or [])
+
+        items: list[dict[str, Any]] = []
+        stat_sold_count = 0
+        stat_high_conf = 0
+        stat_fast_sell = 0
+        stat_durations: list[int] = []
+        stat_top_divine = 0.0
+
+        async with self.plugin._state_lock:
+            for target in self.plugin._targets.values():
+                if group_filter and target.group.casefold() != group_filter:
+                    continue
+                if account_filter and target.key != account_filter:
+                    continue
+                default_twitch, default_specialty = lookup_streamer_profile(
+                    target.account, target.alias
+                )
+                eff_twitch = target.twitch_url or default_twitch
+                eff_specialty = target.specialty or default_specialty
+
+                for row in target.sold_listings:
+                    if not isinstance(row, dict):
+                        continue
+                    s_status = str(row.get("sale_status") or "sold")
+                    if not include_relisted and s_status != "sold":
+                        continue
+                    s_conf = str(row.get("sale_confidence") or "medium")
+                    if conf_filter == "high" and s_conf != "high":
+                        continue
+                    dur_secs = row.get("duration_seconds")
+                    is_fast = isinstance(dur_secs, int) and dur_secs <= 7200
+                    if fast_only and not is_fast:
+                        continue
+                    div_val = self._listing_divine_value(row, rates)
+                    if min_div_val > 0 and (div_val is None or div_val < min_div_val):
+                        continue
+                    if search_q:
+                        haystack = " ".join(
+                            [
+                                str(row.get("item_name", "")),
+                                str(row.get("account", "")),
+                                str(target.alias),
+                                eff_specialty,
+                                " ".join(row.get("mods") or []),
+                            ]
+                        ).casefold()
+                        if search_q not in haystack:
+                            continue
+
+                    enriched = dict(row)
+                    enriched["sale_status"] = s_status
+                    enriched["sale_confidence"] = s_conf
+                    enriched["target_key"] = target.key
+                    enriched["display_seller"] = target.display_name
+                    enriched["group"] = target.group
+                    enriched["twitch_url"] = eff_twitch
+                    enriched["specialty"] = eff_specialty
+                    enriched["sniper_hits"] = match_sniper_keywords(enriched, sniper_keywords)
+                    if enriched.get("divine_value") is None and div_val is not None:
+                        enriched["divine_value"] = round(div_val, 4)
+                    enriched["_sort_divine"] = div_val
+                    reg = str(enriched.get("region") or default_region)
+                    lg = str(enriched.get("league") or target.league_name or "")
+                    if ":" in lg and lg.split(":", 1)[0] in {"cn", "international"}:
+                        lg = lg.split(":", 1)[1]
+                    enriched["trade_url"] = build_trade_search_url(
+                        lg,
+                        str(enriched.get("query_id") or target.last_query_id),
+                        region=reg,
+                    )
+                    items.append(enriched)
+
+                    if s_status == "sold":
+                        stat_sold_count += 1
+                        if s_conf == "high":
+                            stat_high_conf += 1
+                        if is_fast:
+                            stat_fast_sell += 1
+                        if isinstance(dur_secs, int):
+                            stat_durations.append(dur_secs)
+                        if div_val is not None and div_val < 999999 and div_val > stat_top_divine:
+                            stat_top_divine = div_val
+
+        if sort_mode == "duration_asc":
+            items.sort(key=lambda x: str(x.get("sold_at") or ""), reverse=True)
+            items.sort(
+                key=lambda x: (
+                    x.get("duration_seconds") is None,
+                    int(x.get("duration_seconds") or 0),
+                )
+            )
+        elif sort_mode == "price_desc":
+            items.sort(key=lambda x: str(x.get("sold_at") or ""), reverse=True)
+            items.sort(
+                key=lambda x: (
+                    x.get("_sort_divine") is not None,
+                    float(x.get("_sort_divine") or 0.0),
+                ),
+                reverse=True,
+            )
+        else:
+            items.sort(key=lambda x: str(x.get("sold_at") or x.get("indexed") or ""), reverse=True)
+
+        result_items = []
+        for item in items[:safe_limit]:
+            item.pop("_sort_divine", None)
+            result_items.append(item)
+
+        avg_dur = (
+            int(sum(stat_durations) / len(stat_durations))
+            if stat_durations
+            else None
+        )
+        return {
+            "items": result_items,
+            "total": len(items),
+            "sort": sort_mode,
+            "stats": {
+                "total_sold": stat_sold_count,
+                "high_conf_count": stat_high_conf,
+                "fast_sell_count": stat_fast_sell,
+                "avg_duration_seconds": avg_dur,
+                "avg_duration_text": format_duration_zh(avg_dur) if avg_dur is not None else "-",
+                "top_divine": round(stat_top_divine, 2),
+            },
+        }
 
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -1174,6 +1370,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     min_divine=min_divine,
                     owner=str(q.get("owner", "") or ""),
                     sniper_only=sniper_only,
+                    status=str(q.get("status", "") or ""),
                     limit=limit,
                 )
             )
@@ -1225,6 +1422,35 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         except Exception as exc:
             return _err(exc)
 
+    async def api_sold():
+        try:
+            q = web_request.query
+            try:
+                limit = int(q.get("limit", "80") or 80)
+            except ValueError:
+                limit = 80
+            try:
+                min_divine = float(q.get("min_divine", "0") or 0)
+            except ValueError:
+                min_divine = 0.0
+            fast_only = str(q.get("fast_only", "") or "").strip().casefold() in {"1", "true", "yes", "on"}
+            include_relisted = str(q.get("include_relisted", "") or "").strip().casefold() in {"1", "true", "yes", "on"}
+            return _ok(
+                await service.get_sold_feed(
+                    group=str(q.get("group", "") or ""),
+                    account=str(q.get("account", "") or ""),
+                    q=str(q.get("q", "") or ""),
+                    confidence=str(q.get("confidence", "") or ""),
+                    fast_only=fast_only,
+                    include_relisted=include_relisted,
+                    min_divine=min_divine,
+                    sort=str(q.get("sort", "sold_desc") or "sold_desc"),
+                    limit=limit,
+                )
+            )
+        except Exception as exc:
+            return _err(exc)
+
     routes: list[tuple[str, Any, list[str], str]] = [
         (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
         (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
@@ -1247,6 +1473,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         (f"/{PLUGIN_NAME}/subscriptions/test", api_subscriptions_test, ["POST"], "测试 QQ 群推送"),
         (f"/{PLUGIN_NAME}/sniper", api_sniper_get, ["GET"], "获取关键词狙击列表"),
         (f"/{PLUGIN_NAME}/sniper/set", api_sniper_set, ["POST"], "保存关键词狙击列表"),
+        (f"/{PLUGIN_NAME}/sold", api_sold, ["GET"], "获取疑似售出与爆款成交列表"),
     ]
 
     for route, handler, methods, desc in routes:
