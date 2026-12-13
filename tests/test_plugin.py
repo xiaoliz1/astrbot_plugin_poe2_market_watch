@@ -1086,7 +1086,7 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("confirmModal", idx_resp.text)
 
             # 1b. Native AstrBot sidebar Web APIs registered on context!
-            self.assertEqual(plugin._astrbot_web_api_count, 23)
+            self.assertEqual(plugin._astrbot_web_api_count, 25)
             registered_routes = {r[0]: r[1] for r in ctx.registered_web_apis}
             self.assertIn("/astrbot_plugin_poe2_market_watch/overview", registered_routes)
             self.assertIn("/astrbot_plugin_poe2_market_watch/targets/bulk", registered_routes)
@@ -1094,6 +1094,8 @@ class MonitorEngineAndPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/astrbot_plugin_poe2_market_watch/sniper/set", registered_routes)
             self.assertIn("/astrbot_plugin_poe2_market_watch/sold", registered_routes)
             self.assertIn("/astrbot_plugin_poe2_market_watch/analytics", registered_routes)
+            self.assertIn("/astrbot_plugin_poe2_market_watch/filters", registered_routes)
+            self.assertIn("/astrbot_plugin_poe2_market_watch/filters/save", registered_routes)
             native_ov = await registered_routes["/astrbot_plugin_poe2_market_watch/overview"]()
             self.assertEqual(native_ov["status_code"], 200)
             self.assertEqual(native_ov["body"]["status"], "ok")

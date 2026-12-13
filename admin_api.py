@@ -280,6 +280,9 @@ class MarketAdminService:
             "enabled_targets": enabled_count,
             "cold_targets": sum(1 for t in targets if t.enabled and t.is_cold),
             "sniper_keywords": list(getattr(self.plugin, "_sniper_keywords", []) or []),
+            "saved_filters": copy.deepcopy(
+                getattr(self.plugin, "_saved_filters", {"default": None, "presets": []})
+            ),
             "total_subscriptions": len(subs),
             "total_notified": total_notified,
             "total_sold": sum(int(t.total_sold or 0) for t in targets),
@@ -974,6 +977,67 @@ class MarketAdminService:
         )
         return data
 
+    @staticmethod
+    def _sanitize_filter_payload(raw: Any) -> dict[str, Any]:
+        src = raw if isinstance(raw, dict) else {}
+        return {
+            "q": str(src.get("q", "") or "").strip()[:80],
+            "group": str(src.get("group", "") or "").strip()[:40],
+            "owner": str(src.get("owner", "") or "").strip()[:40],
+            "account": str(src.get("account", "") or "").strip()[:80],
+            "rarity": str(src.get("rarity", "") or "").strip()[:20],
+            "status": str(src.get("status", "") or "").strip()[:20],
+            "currency": str(src.get("currency", "") or "").strip()[:20],
+            "sort": str(src.get("sort", "time_desc") or "time_desc").strip()[:20],
+            "min_divine": str(src.get("min_divine", "") or "").strip()[:16],
+            "sniper_only": bool(src.get("sniper_only", False)),
+        }
+
+    async def get_saved_filters(self) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        async with self.plugin._state_lock:
+            sf = getattr(self.plugin, "_saved_filters", None)
+            if not isinstance(sf, dict):
+                sf = {"default": None, "presets": []}
+            return copy.deepcopy(sf)
+
+    async def save_filters(self, body: dict[str, Any]) -> dict[str, Any]:
+        await self.plugin._ensure_state_loaded()
+        action = str(body.get("action", "save_default") or "save_default").strip().lower()
+        async with self.plugin._state_lock:
+            sf = getattr(self.plugin, "_saved_filters", None)
+            if not isinstance(sf, dict):
+                sf = {"default": None, "presets": []}
+            presets = list(sf.get("presets") or [])
+
+            if action == "clear_default":
+                sf["default"] = None
+            elif action == "delete_preset":
+                name = str(body.get("name", "") or "").strip()
+                presets = [p for p in presets if str(p.get("name", "")).strip() != name]
+                sf["presets"] = presets
+            elif action == "save_preset":
+                name = str(body.get("name", "") or "").strip()[:32]
+                if not name:
+                    raise AdminApiError("请填写筛选方案名称", status_code=400)
+                flt = self._sanitize_filter_payload(body.get("filter"))
+                entry = {"name": name, "filter": flt}
+                presets = [p for p in presets if str(p.get("name", "")).strip() != name]
+                presets.insert(0, entry)
+                sf["presets"] = presets[:20]
+                if body.get("also_default"):
+                    sf["default"] = flt
+            else:
+                flt = self._sanitize_filter_payload(body.get("filter"))
+                sf["default"] = flt
+
+            self.plugin._saved_filters = sf
+            ok = await self.plugin._save_state_locked()
+            snapshot = copy.deepcopy(sf)
+        if not ok:
+            raise AdminApiError("保存筛选失败", status_code=500)
+        return snapshot
+
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
         query = str(body.get("query", "") or "").strip()
@@ -1565,6 +1629,18 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         except Exception as exc:
             return _err(exc)
 
+    async def api_filters_get():
+        try:
+            return _ok(await service.get_saved_filters())
+        except Exception as exc:
+            return _err(exc)
+
+    async def api_filters_save():
+        try:
+            return _ok(await service.save_filters(await _read_body()))
+        except Exception as exc:
+            return _err(exc)
+
     routes: list[tuple[str, Any, list[str], str]] = [
         (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
         (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
@@ -1589,6 +1665,8 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         (f"/{PLUGIN_NAME}/sniper/set", api_sniper_set, ["POST"], "保存关键词狙击列表"),
         (f"/{PLUGIN_NAME}/sold", api_sold, ["GET"], "获取疑似售出与爆款成交列表"),
         (f"/{PLUGIN_NAME}/analytics", api_analytics, ["GET"], "获取热销底材与做装选品分析"),
+        (f"/{PLUGIN_NAME}/filters", api_filters_get, ["GET"], "获取已保存的筛选条件与方案"),
+        (f"/{PLUGIN_NAME}/filters/save", api_filters_save, ["POST"], "保存或删除筛选条件与方案"),
     ]
 
     for route, handler, methods, desc in routes:

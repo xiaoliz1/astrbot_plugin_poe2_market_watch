@@ -62,13 +62,14 @@ KV_RUNTIME_SESSION_KEY = "market_watch_runtime_session"
 KV_USER_SESSIONS_KEY = "market_watch_user_sessions"
 KV_DELETED_PRESETS_KEY = "market_watch_deleted_presets"
 KV_SNIPER_KEYWORDS_KEY = "market_watch_sniper_keywords"
+KV_SAVED_FILTERS_KEY = "market_watch_saved_filters"
 
 
 @register(
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.13.2",
+    "1.13.3",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -83,6 +84,7 @@ class Poe2MarketWatchPlugin(Star):
         self._user_sessions: dict[str, dict[str, Any]] = {}
         self._deleted_presets: set[str] = set()
         self._sniper_keywords: list[str] = []
+        self._saved_filters: dict[str, Any] = {"default": None, "presets": []}
 
         self._rate_limiter = TradeRateLimiter()
         self._client = Poe2TradeClient(
@@ -187,6 +189,19 @@ class Poe2MarketWatchPlugin(Star):
                 saved_sniper = await self.get_kv_data(KV_SNIPER_KEYWORDS_KEY, [])
                 self._sniper_keywords = normalize_sniper_keywords(saved_sniper)
 
+                saved_flt = await self.get_kv_data(KV_SAVED_FILTERS_KEY, {})
+                if isinstance(saved_flt, dict):
+                    self._saved_filters = {
+                        "default": saved_flt.get("default")
+                        if isinstance(saved_flt.get("default"), dict)
+                        else None,
+                        "presets": [
+                            p
+                            for p in (saved_flt.get("presets") or [])
+                            if isinstance(p, dict) and str(p.get("name", "")).strip()
+                        ][:20],
+                    }
+
                 changed = self._merge_preset_targets_locked()
                 if changed:
                     await self._save_state_locked()
@@ -237,6 +252,9 @@ class Poe2MarketWatchPlugin(Star):
             )
             await self.put_kv_data(
                 KV_SNIPER_KEYWORDS_KEY, list(self._sniper_keywords)
+            )
+            await self.put_kv_data(
+                KV_SAVED_FILTERS_KEY, copy.deepcopy(self._saved_filters)
             )
         except Exception:
             LOGGER.exception("保存 PoE2 市集监控持久化数据失败")

@@ -135,6 +135,8 @@ class MarketWatchWebServer:
         app.router.add_get("/api/feed", self.handle_feed)
         app.router.add_get("/api/sold", self.handle_sold)
         app.router.add_get("/api/analytics", self.handle_analytics)
+        app.router.add_get("/api/filters", self.handle_get_filters)
+        app.router.add_post("/api/filters/save", self.handle_save_filters)
         app.router.add_post("/api/lookup", self.handle_lookup)
         app.router.add_get("/api/sniper", self.handle_get_sniper)
         app.router.add_post("/api/sniper/set", self.handle_set_sniper)
@@ -385,6 +387,12 @@ class MarketWatchWebServer:
                 top_n=top_n,
             )
         )
+
+    async def handle_get_filters(self, _request: web.Request) -> web.Response:
+        return self._ok(await self.service.get_saved_filters())
+
+    async def handle_save_filters(self, request: web.Request) -> web.Response:
+        return self._ok(await self.service.save_filters(await self._read_json(request)))
 
     async def handle_get_sniper(self, _request: web.Request) -> web.Response:
         return self._ok(await self.service.get_sniper_keywords())

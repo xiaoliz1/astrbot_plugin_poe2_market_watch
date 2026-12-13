@@ -510,6 +510,12 @@
       </select>
       <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
       <button class="btn" onclick="loadFeed()">刷新列表</button>
+      <button class="btn primary" onclick="openSaveFilterModal()" title="保存当前筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
+      <button class="btn" onclick="resetFeedFilters()" title="清空所有筛选条件">重置</button>
+    </div>
+    <div class="sort-bar" id="savedFiltersBar" style="display:none;padding:6px 12px;margin-bottom:10px">
+      <div class="sort-chips" id="savedFilterChips"></div>
+      <div class="sort-meta" id="savedFilterHint"></div>
     </div>
     <div class="sort-bar">
       <div class="sort-chips">
@@ -974,6 +980,29 @@
   </div>
 </div>
 
+<!-- Save Feed Filter Modal -->
+<div class="modal-bg" id="saveFilterModal">
+  <div class="modal" style="max-width:480px">
+    <h3>💾 保存当前筛选条件</h3>
+    <div class="field">
+      <label>当前生效的筛选条件预览</label>
+      <div id="sfPreview" style="font-size:12.5px;color:var(--gold-bright);background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:9px 11px;line-height:1.6"></div>
+    </div>
+    <div class="field">
+      <label>另存为快捷方案名称（留空则直接设为「默认筛选」，下次打开自动应用）</label>
+      <input class="input" id="sfPresetName" placeholder="例如：做装大佬 ≥5D 稀有装">
+    </div>
+    <div class="field">
+      <label class="switch"><input type="checkbox" id="sfAlsoDefault" checked> 同时设为默认筛选（刷新页面或换电脑自动恢复）</label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn danger" id="btnClearDefaultFilter" onclick="clearDefaultFilter()" style="margin-right:auto;display:none">清除默认</button>
+      <button class="btn" onclick="closeModal('saveFilterModal')">取消</button>
+      <button class="btn primary" onclick="submitSaveFilter()">保存</button>
+    </div>
+  </div>
+</div>
+
 <!-- Export Targets Modal -->
 <div class="modal-bg" id="exportModal">
   <div class="modal" style="max-width:640px">
@@ -1061,6 +1090,8 @@ let stateSellerSortDir = 'desc';
 let stateSellerHideZero = true;
 let stateAnalyticsData = null;
 let stateSniperKeywords = [];
+let stateSavedFilters = {default: null, presets: []};
+let _defaultFilterApplied = false;
 let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
 
@@ -1325,6 +1356,13 @@ async function loadOverview() {
   document.getElementById('statTargets').textContent = `${d.enabled_targets} / ${d.total_targets}`;
   const coldCount = Number(d.cold_targets || 0);
   stateSniperKeywords = Array.isArray(d.sniper_keywords) ? d.sniper_keywords : [];
+  if (d.saved_filters && typeof d.saved_filters === 'object') {
+    stateSavedFilters = {
+      default: d.saved_filters.default || null,
+      presets: Array.isArray(d.saved_filters.presets) ? d.saved_filters.presets : [],
+    };
+    renderSavedFilterBar();
+  }
   const btnSniper = document.getElementById('btnSniperConfig');
   if (btnSniper) {
     btnSniper.textContent = stateSniperKeywords.length
@@ -1393,6 +1431,10 @@ async function loadTargets() {
     acctSel.innerHTML = '<option value="">全部主播</option>' + stateTargets.map(t => `<option value="${esc(t.key)}">${esc(t.display_name)}</option>`).join('');
     acctSel.value = prev;
   });
+  if (!_defaultFilterApplied && stateSavedFilters && stateSavedFilters.default) {
+    _defaultFilterApplied = true;
+    applyFeedFilterObj(stateSavedFilters.default, false);
+  }
   renderTargets();
 }
 
@@ -2941,9 +2983,160 @@ async function refreshLeagueNow() {
   } catch (e) { showToast('刷新失败：' + e.message); }
 }
 
+function getCurrentFeedFilterObj() {
+  return {
+    q: (document.getElementById('feedSearch') && document.getElementById('feedSearch').value.trim()) || '',
+    group: (document.getElementById('feedGroup') && document.getElementById('feedGroup').value) || '',
+    owner: (document.getElementById('feedOwner') && document.getElementById('feedOwner').value) || '',
+    account: (document.getElementById('feedAccount') && document.getElementById('feedAccount').value) || '',
+    rarity: (document.getElementById('feedRarity') && document.getElementById('feedRarity').value) || '',
+    status: (document.getElementById('feedStatus') && document.getElementById('feedStatus').value) || '',
+    currency: (document.getElementById('feedCurrency') && document.getElementById('feedCurrency').value) || '',
+    sort: (document.getElementById('feedSort') && document.getElementById('feedSort').value) || 'time_desc',
+    min_divine: (document.getElementById('feedMinDiv') && document.getElementById('feedMinDiv').value.trim()) || '',
+    sniper_only: !!stateFeedSniperOnly,
+  };
+}
+
+function summarizeFeedFilter(f) {
+  if (!f) return '全部默认（无额外筛选）';
+  const parts = [];
+  if (f.q) parts.push(`关键词:${f.q}`);
+  if (f.group) parts.push(`分组:${f.group}`);
+  if (f.owner === 'mine') parts.push('仅我的');
+  else if (f.owner === 'others') parts.push('仅他人');
+  if (f.account) {
+    const found = stateTargets.find(t => t.key === f.account);
+    parts.push(`主播:${found ? (found.alias || found.account) : f.account}`);
+  }
+  if (f.rarity) parts.push(`稀有度:${f.rarity}`);
+  if (f.status === 'active') parts.push('仅在售');
+  else if (f.status === 'sold') parts.push('仅已售');
+  if (f.currency) parts.push(`通货:${f.currency}`);
+  if (f.min_divine && Number(f.min_divine) > 0) parts.push(`≥${f.min_divine}D`);
+  if (f.sniper_only) parts.push('🎯仅狙击命中');
+  const sortMap = {time_desc: '最新优先', time_asc: '最早优先', price_desc: '价格高→低', price_asc: '价格低→高'};
+  if (f.sort && f.sort !== 'time_desc') parts.push(sortMap[f.sort] || f.sort);
+  return parts.length ? parts.join(' · ') : '全部默认（最新优先）';
+}
+
+function applyFeedFilterObj(f, triggerLoad = true) {
+  if (!f) return;
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
+  setVal('feedSearch', f.q || '');
+  setVal('feedGroup', f.group || '');
+  setVal('feedOwner', f.owner || '');
+  setVal('feedAccount', f.account || '');
+  setVal('feedRarity', f.rarity || '');
+  setVal('feedStatus', f.status || '');
+  setVal('feedCurrency', f.currency || '');
+  setVal('feedSort', f.sort || 'time_desc');
+  setVal('feedMinDiv', f.min_divine || '');
+  stateFeedSniperOnly = !!f.sniper_only;
+  syncFeedControls();
+  if (triggerLoad) loadFeed();
+}
+
+function resetFeedFilters() {
+  applyFeedFilterObj({
+    q: '', group: '', owner: '', account: '', rarity: '', status: '',
+    currency: '', sort: 'time_desc', min_divine: '', sniper_only: false,
+  }, true);
+  showToast('已重置筛选条件');
+}
+
+function renderSavedFilterBar() {
+  const bar = document.getElementById('savedFiltersBar');
+  const chipsEl = document.getElementById('savedFilterChips');
+  const hintEl = document.getElementById('savedFilterHint');
+  if (!bar || !chipsEl) return;
+  const hasDef = !!(stateSavedFilters && stateSavedFilters.default);
+  const presets = (stateSavedFilters && Array.isArray(stateSavedFilters.presets)) ? stateSavedFilters.presets : [];
+  if (!hasDef && !presets.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const html = [];
+  if (hasDef) {
+    html.push(`<button class="sort-chip active" onclick="applyFeedFilterObj(stateSavedFilters.default, true)" title="${esc(summarizeFeedFilter(stateSavedFilters.default))}">📌 默认筛选</button>`);
+  }
+  presets.forEach((p, idx) => {
+    html.push(`<span class="sort-chip" style="display:inline-flex;align-items:center;gap:6px;padding-right:6px" title="${esc(summarizeFeedFilter(p.filter))}"><span onclick="applySavedPreset(${idx})">⭐ ${esc(p.name)}</span><span onclick="deleteSavedPreset(${idx})" style="opacity:0.65;font-weight:700;padding:0 2px" title="删除此方案">×</span></span>`);
+  });
+  chipsEl.innerHTML = html.join('');
+  if (hintEl) {
+    hintEl.textContent = hasDef ? `当前默认：${summarizeFeedFilter(stateSavedFilters.default)}` : `已存 ${presets.length} 套快捷方案`;
+  }
+}
+
+function applySavedPreset(idx) {
+  const presets = (stateSavedFilters && stateSavedFilters.presets) || [];
+  if (!presets[idx]) return;
+  applyFeedFilterObj(presets[idx].filter, true);
+  showToast(`已切换方案：${presets[idx].name}`);
+}
+
+async function deleteSavedPreset(idx) {
+  const presets = (stateSavedFilters && stateSavedFilters.presets) || [];
+  if (!presets[idx]) return;
+  const name = presets[idx].name;
+  try {
+    stateSavedFilters = await apiPost('filters/save', {action: 'delete_preset', name});
+    renderSavedFilterBar();
+    showToast(`已删除筛选方案：${name}`);
+  } catch (e) { showToast('删除失败：' + e.message); }
+}
+
+function openSaveFilterModal() {
+  const cur = getCurrentFeedFilterObj();
+  document.getElementById('sfPreview').textContent = summarizeFeedFilter(cur);
+  document.getElementById('sfPresetName').value = '';
+  document.getElementById('sfAlsoDefault').checked = true;
+  const btnClr = document.getElementById('btnClearDefaultFilter');
+  if (btnClr) btnClr.style.display = (stateSavedFilters && stateSavedFilters.default) ? '' : 'none';
+  document.getElementById('saveFilterModal').classList.add('show');
+}
+
+async function submitSaveFilter() {
+  const cur = getCurrentFeedFilterObj();
+  const name = document.getElementById('sfPresetName').value.trim();
+  const alsoDefault = document.getElementById('sfAlsoDefault').checked;
+  try {
+    if (name) {
+      stateSavedFilters = await apiPost('filters/save', {
+        action: 'save_preset',
+        name,
+        filter: cur,
+        also_default: alsoDefault,
+      });
+      showToast(`已保存快捷筛选方案「${name}」${alsoDefault ? '并设为默认' : ''}`);
+    } else {
+      stateSavedFilters = await apiPost('filters/save', {
+        action: 'save_default',
+        filter: cur,
+      });
+      showToast('已保存为默认筛选，下次打开自动生效');
+    }
+    _defaultFilterApplied = true;
+    renderSavedFilterBar();
+    closeModal('saveFilterModal');
+  } catch (e) { showToast('保存失败：' + e.message); }
+}
+
+async function clearDefaultFilter() {
+  try {
+    stateSavedFilters = await apiPost('filters/save', {action: 'clear_default'});
+    renderSavedFilterBar();
+    closeModal('saveFilterModal');
+    showToast('已清除默认筛选');
+  } catch (e) { showToast('清除失败：' + e.message); }
+}
+
 async function refreshAll() {
   try {
-    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSold(), loadAnalytics(), loadSubscriptions(), loadSessions()]);
+    await Promise.all([loadOverview(), loadTargets()]);
+    await Promise.all([loadFeed(), loadSold(), loadAnalytics(), loadSubscriptions(), loadSessions()]);
   } catch (e) {
     if (e.message !== '需要登录') showToast('刷新异常：' + e.message);
   }
