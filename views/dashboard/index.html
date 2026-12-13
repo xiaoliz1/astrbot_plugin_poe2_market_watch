@@ -510,7 +510,7 @@
       </select>
       <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
       <button class="btn" onclick="loadFeed()">刷新列表</button>
-      <button class="btn primary" onclick="openSaveFilterModal()" title="保存当前筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
+      <button class="btn primary" onclick="openSaveFilterModal('feed')" title="保存当前筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
       <button class="btn" onclick="resetFeedFilters()" title="清空所有筛选条件">重置</button>
     </div>
     <div class="sort-bar" id="savedFiltersBar" style="display:none;padding:6px 12px;margin-bottom:10px">
@@ -552,6 +552,12 @@
       </select>
       <input class="input" id="soldMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadSold()">
       <button class="btn" onclick="loadSold()">刷新成交榜</button>
+      <button class="btn primary" onclick="openSaveFilterModal('sold')" title="保存当前成交榜筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
+      <button class="btn" onclick="resetSoldFilters()" title="清空成交榜筛选条件">重置</button>
+    </div>
+    <div class="sort-bar" id="savedSoldFiltersBar" style="display:none;padding:6px 12px;margin-bottom:10px">
+      <div class="sort-chips" id="savedSoldFilterChips"></div>
+      <div class="sort-meta" id="savedSoldFilterHint"></div>
     </div>
     <div class="sort-bar">
       <div class="sort-chips">
@@ -980,10 +986,10 @@
   </div>
 </div>
 
-<!-- Save Feed Filter Modal -->
+<!-- Save Feed/Sold Filter Modal -->
 <div class="modal-bg" id="saveFilterModal">
   <div class="modal" style="max-width:480px">
-    <h3>💾 保存当前筛选条件</h3>
+    <h3 id="sfModalTitle">💾 保存当前筛选条件</h3>
     <div class="field">
       <label>当前生效的筛选条件预览</label>
       <div id="sfPreview" style="font-size:12.5px;color:var(--gold-bright);background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:9px 11px;line-height:1.6"></div>
@@ -1090,8 +1096,10 @@ let stateSellerSortDir = 'desc';
 let stateSellerHideZero = true;
 let stateAnalyticsData = null;
 let stateSniperKeywords = [];
-let stateSavedFilters = {default: null, presets: []};
+let stateSavedFilters = {default: null, presets: [], sold_default: null, sold_presets: []};
 let _defaultFilterApplied = false;
+let _soldDefaultFilterApplied = false;
+let _saveFilterScope = 'feed';
 let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
 
@@ -1360,8 +1368,11 @@ async function loadOverview() {
     stateSavedFilters = {
       default: d.saved_filters.default || null,
       presets: Array.isArray(d.saved_filters.presets) ? d.saved_filters.presets : [],
+      sold_default: d.saved_filters.sold_default || null,
+      sold_presets: Array.isArray(d.saved_filters.sold_presets) ? d.saved_filters.sold_presets : [],
     };
     renderSavedFilterBar();
+    renderSavedSoldFilterBar();
   }
   const btnSniper = document.getElementById('btnSniperConfig');
   if (btnSniper) {
@@ -1434,6 +1445,10 @@ async function loadTargets() {
   if (!_defaultFilterApplied && stateSavedFilters && stateSavedFilters.default) {
     _defaultFilterApplied = true;
     applyFeedFilterObj(stateSavedFilters.default, false);
+  }
+  if (!_soldDefaultFilterApplied && stateSavedFilters && stateSavedFilters.sold_default) {
+    _soldDefaultFilterApplied = true;
+    applySoldFilterObj(stateSavedFilters.sold_default, false);
   }
   renderTargets();
 }
@@ -3088,48 +3103,162 @@ async function deleteSavedPreset(idx) {
   } catch (e) { showToast('删除失败：' + e.message); }
 }
 
-function openSaveFilterModal() {
-  const cur = getCurrentFeedFilterObj();
-  document.getElementById('sfPreview').textContent = summarizeFeedFilter(cur);
-  document.getElementById('sfPresetName').value = '';
+function getCurrentSoldFilterObj() {
+  return {
+    q: (document.getElementById('soldSearch') && document.getElementById('soldSearch').value.trim()) || '',
+    group: (document.getElementById('soldGroup') && document.getElementById('soldGroup').value) || '',
+    account: (document.getElementById('soldAccount') && document.getElementById('soldAccount').value) || '',
+    sort: (document.getElementById('soldSort') && document.getElementById('soldSort').value) || 'sold_desc',
+    min_divine: (document.getElementById('soldMinDiv') && document.getElementById('soldMinDiv').value.trim()) || '',
+    high_conf: !!stateSoldHighConf,
+    fast_only: !!stateSoldFastOnly,
+    include_relisted: !!stateSoldIncludeRelisted,
+  };
+}
+
+function summarizeSoldFilter(f) {
+  if (!f) return '全部默认（最新售出优先）';
+  const parts = [];
+  if (f.q) parts.push(`关键词:${f.q}`);
+  if (f.group) parts.push(`分组:${f.group}`);
+  if (f.account) {
+    const found = stateTargets.find(t => t.key === f.account);
+    parts.push(`主播:${found ? (found.alias || found.account) : f.account}`);
+  }
+  if (f.min_divine && Number(f.min_divine) > 0) parts.push(`≥${f.min_divine}D`);
+  if (f.high_conf) parts.push('🔥仅高置信直购');
+  if (f.fast_only) parts.push('⚡仅2h内秒卖');
+  if (f.include_relisted) parts.push('🔄含改价重挂');
+  const sortMap = {sold_desc: '最新售出优先', duration_asc: '卖得最快优先', price_desc: '成交价最高优先'};
+  if (f.sort && f.sort !== 'sold_desc') parts.push(sortMap[f.sort] || f.sort);
+  return parts.length ? parts.join(' · ') : '全部默认（最新售出优先）';
+}
+
+function applySoldFilterObj(f, triggerLoad = true) {
+  if (!f) return;
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
+  setVal('soldSearch', f.q || '');
+  setVal('soldGroup', f.group || '');
+  setVal('soldAccount', f.account || '');
+  setVal('soldSort', f.sort || 'sold_desc');
+  setVal('soldMinDiv', f.min_divine || '');
+  stateSoldHighConf = !!f.high_conf;
+  stateSoldFastOnly = !!f.fast_only;
+  stateSoldIncludeRelisted = !!f.include_relisted;
+  syncSoldControls();
+  if (triggerLoad) loadSold();
+}
+
+function resetSoldFilters() {
+  applySoldFilterObj({
+    q: '', group: '', account: '', sort: 'sold_desc',
+    min_divine: '', high_conf: false, fast_only: false, include_relisted: false,
+  }, true);
+  showToast('已重置成交榜筛选条件');
+}
+
+function renderSavedSoldFilterBar() {
+  const bar = document.getElementById('savedSoldFiltersBar');
+  const chipsEl = document.getElementById('savedSoldFilterChips');
+  const hintEl = document.getElementById('savedSoldFilterHint');
+  if (!bar || !chipsEl) return;
+  const hasDef = !!(stateSavedFilters && stateSavedFilters.sold_default);
+  const presets = (stateSavedFilters && Array.isArray(stateSavedFilters.sold_presets)) ? stateSavedFilters.sold_presets : [];
+  if (!hasDef && !presets.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const html = [];
+  if (hasDef) {
+    html.push(`<button class="sort-chip active" onclick="applySoldFilterObj(stateSavedFilters.sold_default, true)" title="${esc(summarizeSoldFilter(stateSavedFilters.sold_default))}">📌 默认筛选</button>`);
+  }
+  presets.forEach((p, idx) => {
+    html.push(`<span class="sort-chip" style="display:inline-flex;align-items:center;gap:6px;padding-right:6px" title="${esc(summarizeSoldFilter(p.filter))}"><span onclick="applySavedSoldPreset(${idx})">⭐ ${esc(p.name)}</span><span onclick="deleteSavedSoldPreset(${idx})" style="opacity:0.65;font-weight:700;padding:0 2px" title="删除此方案">×</span></span>`);
+  });
+  chipsEl.innerHTML = html.join('');
+  if (hintEl) {
+    hintEl.textContent = hasDef ? `当前默认：${summarizeSoldFilter(stateSavedFilters.sold_default)}` : `已存 ${presets.length} 套快捷方案`;
+  }
+}
+
+function applySavedSoldPreset(idx) {
+  const presets = (stateSavedFilters && stateSavedFilters.sold_presets) || [];
+  if (!presets[idx]) return;
+  applySoldFilterObj(presets[idx].filter, true);
+  showToast(`已切换成交榜方案：${presets[idx].name}`);
+}
+
+async function deleteSavedSoldPreset(idx) {
+  const presets = (stateSavedFilters && stateSavedFilters.sold_presets) || [];
+  if (!presets[idx]) return;
+  const name = presets[idx].name;
+  try {
+    stateSavedFilters = await apiPost('filters/save', {scope: 'sold', action: 'delete_preset', name});
+    renderSavedSoldFilterBar();
+    showToast(`已删除成交榜筛选方案：${name}`);
+  } catch (e) { showToast('删除失败：' + e.message); }
+}
+
+function openSaveFilterModal(scope = 'feed') {
+  _saveFilterScope = scope === 'sold' ? 'sold' : 'feed';
+  const isSold = _saveFilterScope === 'sold';
+  const titleEl = document.getElementById('sfModalTitle');
+  if (titleEl) titleEl.textContent = isSold ? '💾 保存疑似成交榜筛选条件' : '💾 保存实时上架流筛选条件';
+  const cur = isSold ? getCurrentSoldFilterObj() : getCurrentFeedFilterObj();
+  document.getElementById('sfPreview').textContent = isSold ? summarizeSoldFilter(cur) : summarizeFeedFilter(cur);
+  const nameInput = document.getElementById('sfPresetName');
+  nameInput.value = '';
+  nameInput.placeholder = isSold ? '例如：高置信 ≥1D 2h秒卖爆款' : '例如：做装大佬 ≥5D 稀有装';
   document.getElementById('sfAlsoDefault').checked = true;
   const btnClr = document.getElementById('btnClearDefaultFilter');
-  if (btnClr) btnClr.style.display = (stateSavedFilters && stateSavedFilters.default) ? '' : 'none';
+  const hasDef = isSold ? !!(stateSavedFilters && stateSavedFilters.sold_default) : !!(stateSavedFilters && stateSavedFilters.default);
+  if (btnClr) btnClr.style.display = hasDef ? '' : 'none';
   document.getElementById('saveFilterModal').classList.add('show');
 }
 
 async function submitSaveFilter() {
-  const cur = getCurrentFeedFilterObj();
+  const isSold = _saveFilterScope === 'sold';
+  const cur = isSold ? getCurrentSoldFilterObj() : getCurrentFeedFilterObj();
   const name = document.getElementById('sfPresetName').value.trim();
   const alsoDefault = document.getElementById('sfAlsoDefault').checked;
   try {
     if (name) {
       stateSavedFilters = await apiPost('filters/save', {
+        scope: _saveFilterScope,
         action: 'save_preset',
         name,
         filter: cur,
         also_default: alsoDefault,
       });
-      showToast(`已保存快捷筛选方案「${name}」${alsoDefault ? '并设为默认' : ''}`);
+      showToast(`已保存${isSold ? '成交榜' : ''}快捷方案「${name}」${alsoDefault ? '并设为默认' : ''}`);
     } else {
       stateSavedFilters = await apiPost('filters/save', {
+        scope: _saveFilterScope,
         action: 'save_default',
         filter: cur,
       });
-      showToast('已保存为默认筛选，下次打开自动生效');
+      showToast(`已保存为${isSold ? '成交榜' : ''}默认筛选，下次打开自动生效`);
     }
-    _defaultFilterApplied = true;
-    renderSavedFilterBar();
+    if (isSold) {
+      _soldDefaultFilterApplied = true;
+      renderSavedSoldFilterBar();
+    } else {
+      _defaultFilterApplied = true;
+      renderSavedFilterBar();
+    }
     closeModal('saveFilterModal');
   } catch (e) { showToast('保存失败：' + e.message); }
 }
 
 async function clearDefaultFilter() {
+  const isSold = _saveFilterScope === 'sold';
   try {
-    stateSavedFilters = await apiPost('filters/save', {action: 'clear_default'});
-    renderSavedFilterBar();
+    stateSavedFilters = await apiPost('filters/save', {scope: _saveFilterScope, action: 'clear_default'});
+    if (isSold) renderSavedSoldFilterBar();
+    else renderSavedFilterBar();
     closeModal('saveFilterModal');
-    showToast('已清除默认筛选');
+    showToast(`已清除${isSold ? '成交榜' : ''}默认筛选`);
   } catch (e) { showToast('清除失败：' + e.message); }
 }
 

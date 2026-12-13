@@ -84,7 +84,12 @@ class Poe2MarketWatchPlugin(Star):
         self._user_sessions: dict[str, dict[str, Any]] = {}
         self._deleted_presets: set[str] = set()
         self._sniper_keywords: list[str] = []
-        self._saved_filters: dict[str, Any] = {"default": None, "presets": []}
+        self._saved_filters: dict[str, Any] = {
+            "default": None,
+            "presets": [],
+            "sold_default": None,
+            "sold_presets": [],
+        }
 
         self._rate_limiter = TradeRateLimiter()
         self._client = Poe2TradeClient(
@@ -198,6 +203,14 @@ class Poe2MarketWatchPlugin(Star):
                         "presets": [
                             p
                             for p in (saved_flt.get("presets") or [])
+                            if isinstance(p, dict) and str(p.get("name", "")).strip()
+                        ][:20],
+                        "sold_default": saved_flt.get("sold_default")
+                        if isinstance(saved_flt.get("sold_default"), dict)
+                        else None,
+                        "sold_presets": [
+                            p
+                            for p in (saved_flt.get("sold_presets") or [])
                             if isinstance(p, dict) and str(p.get("name", "")).strip()
                         ][:20],
                     }

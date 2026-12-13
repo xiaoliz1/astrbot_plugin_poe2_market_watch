@@ -993,43 +993,74 @@ class MarketAdminService:
             "sniper_only": bool(src.get("sniper_only", False)),
         }
 
+    @staticmethod
+    def _sanitize_sold_filter_payload(raw: Any) -> dict[str, Any]:
+        src = raw if isinstance(raw, dict) else {}
+        sort_val = str(src.get("sort", "sold_desc") or "sold_desc").strip()[:20]
+        if sort_val not in {"sold_desc", "duration_asc", "price_desc"}:
+            sort_val = "sold_desc"
+        return {
+            "q": str(src.get("q", "") or "").strip()[:80],
+            "group": str(src.get("group", "") or "").strip()[:40],
+            "account": str(src.get("account", "") or "").strip()[:80],
+            "sort": sort_val,
+            "min_divine": str(src.get("min_divine", "") or "").strip()[:16],
+            "high_conf": bool(src.get("high_conf", False)),
+            "fast_only": bool(src.get("fast_only", False)),
+            "include_relisted": bool(src.get("include_relisted", False)),
+        }
+
     async def get_saved_filters(self) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
         async with self.plugin._state_lock:
             sf = getattr(self.plugin, "_saved_filters", None)
             if not isinstance(sf, dict):
-                sf = {"default": None, "presets": []}
+                sf = {"default": None, "presets": [], "sold_default": None, "sold_presets": []}
+            sf.setdefault("default", None)
+            sf.setdefault("presets", [])
+            sf.setdefault("sold_default", None)
+            sf.setdefault("sold_presets", [])
             return copy.deepcopy(sf)
 
     async def save_filters(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
         action = str(body.get("action", "save_default") or "save_default").strip().lower()
+        scope = str(body.get("scope", "feed") or "feed").strip().lower()
+        is_sold = scope == "sold"
+        def_key = "sold_default" if is_sold else "default"
+        presets_key = "sold_presets" if is_sold else "presets"
+        sanitize_fn = self._sanitize_sold_filter_payload if is_sold else self._sanitize_filter_payload
+
         async with self.plugin._state_lock:
             sf = getattr(self.plugin, "_saved_filters", None)
             if not isinstance(sf, dict):
-                sf = {"default": None, "presets": []}
-            presets = list(sf.get("presets") or [])
+                sf = {"default": None, "presets": [], "sold_default": None, "sold_presets": []}
+            sf.setdefault("default", None)
+            sf.setdefault("presets", [])
+            sf.setdefault("sold_default", None)
+            sf.setdefault("sold_presets", [])
+            presets = list(sf.get(presets_key) or [])
 
             if action == "clear_default":
-                sf["default"] = None
+                sf[def_key] = None
             elif action == "delete_preset":
                 name = str(body.get("name", "") or "").strip()
                 presets = [p for p in presets if str(p.get("name", "")).strip() != name]
-                sf["presets"] = presets
+                sf[presets_key] = presets
             elif action == "save_preset":
                 name = str(body.get("name", "") or "").strip()[:32]
                 if not name:
                     raise AdminApiError("请填写筛选方案名称", status_code=400)
-                flt = self._sanitize_filter_payload(body.get("filter"))
+                flt = sanitize_fn(body.get("filter"))
                 entry = {"name": name, "filter": flt}
                 presets = [p for p in presets if str(p.get("name", "")).strip() != name]
                 presets.insert(0, entry)
-                sf["presets"] = presets[:20]
+                sf[presets_key] = presets[:20]
                 if body.get("also_default"):
-                    sf["default"] = flt
+                    sf[def_key] = flt
             else:
-                flt = self._sanitize_filter_payload(body.get("filter"))
-                sf["default"] = flt
+                flt = sanitize_fn(body.get("filter"))
+                sf[def_key] = flt
 
             self.plugin._saved_filters = sf
             ok = await self.plugin._save_state_locked()
