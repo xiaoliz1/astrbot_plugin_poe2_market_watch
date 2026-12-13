@@ -318,6 +318,13 @@
   }
   .mod-chip-btn:hover { border-color: var(--gold); color: var(--gold-bright); }
   .mod-chip-btn.desec { border-color: rgba(61,220,151,0.45); color: #8af3c5; background: rgba(61,220,151,0.08); }
+  th.sortable {
+    cursor: pointer; user-select: none; transition: color 0.15s, background 0.15s;
+  }
+  th.sortable:hover { color: var(--gold-bright); background: #161c2c; }
+  th.sortable.active { color: var(--gold-bright); }
+  .sort-ind { display: inline-block; margin-left: 4px; font-size: 11px; opacity: 0.55; }
+  th.sortable.active .sort-ind { opacity: 1; color: var(--gold-bright); }
   @media (max-width: 960px) { .ana-split { grid-template-columns: 1fr; } }
   .sniper-banner {
     margin: 0 0 8px; padding: 5px 9px; border-radius: 7px;
@@ -597,11 +604,11 @@
         <table>
           <thead>
             <tr>
-              <th style="width:22%">主播 / 账号 / 分组</th>
-              <th style="width:14%">总上架 / 缓存数</th>
-              <th style="width:18%" id="sellerRankHighCol">≥1D 在售件数 &amp; 占比</th>
-              <th style="width:14%">疑似售出（含 ≥1D）</th>
-              <th style="width:12%">最高价 / 均价</th>
+              <th class="sortable" style="width:22%" data-scol="alias" onclick="sortSellerByCol('alias')">主播 / 账号 / 分组<span class="sort-ind" id="sind-alias">↕</span></th>
+              <th class="sortable" style="width:14%" data-scol="total" onclick="sortSellerByCol('total')">总上架 / 缓存数<span class="sort-ind" id="sind-total">↕</span></th>
+              <th class="sortable active" style="width:18%" data-scol="high" onclick="sortSellerByCol('high')"><span id="sellerRankHighCol">≥1D 在售件数 &amp; 占比</span><span class="sort-ind" id="sind-high">↓</span></th>
+              <th class="sortable" style="width:14%" data-scol="sold" onclick="sortSellerByCol('sold')">疑似售出（含 ≥1D）<span class="sort-ind" id="sind-sold">↕</span></th>
+              <th class="sortable" style="width:12%" data-scol="price" onclick="sortSellerByCol('price')">最高价 / 均价<span class="sort-ind" id="sind-price">↕</span></th>
               <th style="width:20%">主攻品类 &amp; 快捷查看</th>
             </tr>
           </thead>
@@ -630,10 +637,10 @@
         <table>
           <thead>
             <tr>
-              <th style="width:20%">底材 / 品类 / 物等</th>
-              <th style="width:14%">销量 / 上架 / 动销</th>
-              <th style="width:12%">成交均价 / 最高</th>
-              <th style="width:11%">均耗时 / 最快</th>
+              <th class="sortable" style="width:20%" data-bcol="label" onclick="sortBaseByCol('label')">底材 / 品类 / 物等<span class="sort-ind" id="bind-label">↕</span></th>
+              <th class="sortable active" style="width:14%" data-bcol="sold" onclick="sortBaseByCol('sold')">销量 / 上架 / 动销<span class="sort-ind" id="bind-sold">↓</span></th>
+              <th class="sortable" style="width:12%" data-bcol="price" onclick="sortBaseByCol('price')">成交均价 / 最高<span class="sort-ind" id="bind-price">↕</span></th>
+              <th class="sortable" style="width:11%" data-bcol="speed" onclick="sortBaseByCol('speed')">均耗时 / 最快<span class="sort-ind" id="bind-speed">↕</span></th>
               <th style="width:27%">高频核心词缀（抄作业参考）</th>
               <th style="width:16%">主做大佬 &amp; 实盘钻取</th>
             </tr>
@@ -1047,7 +1054,10 @@ let stateSoldFastOnly = false;
 let stateSoldIncludeRelisted = false;
 let stateAnaCraftableOnly = true;
 let stateAnaRankMode = 'sold';
+let stateBaseSortCol = 'sold';
+let stateBaseSortDir = 'desc';
 let stateSellerRankMode = 'high';
+let stateSellerSortDir = 'desc';
 let stateSellerHideZero = true;
 let stateAnalyticsData = null;
 let stateSniperKeywords = [];
@@ -2098,12 +2108,37 @@ function drillToFeed(queryText, accountKey = '', minDiv = '') {
   loadFeed();
 }
 
-function setSellerRankMode(mode) {
-  stateSellerRankMode = mode || 'high';
+function syncSellerSortIndicators() {
   ['high', 'total', 'sold_high', 'sold'].forEach(k => {
     const el = document.getElementById('srank-' + k);
     if (el) el.classList.toggle('active', stateSellerRankMode === k);
   });
+  const colForMode = stateSellerRankMode === 'sold_high' ? 'sold' : stateSellerRankMode;
+  ['alias', 'total', 'high', 'sold', 'price'].forEach(col => {
+    const th = document.querySelector(`th.sortable[data-scol="${col}"]`);
+    const ind = document.getElementById('sind-' + col);
+    const active = col === colForMode;
+    if (th) th.classList.toggle('active', active);
+    if (ind) ind.textContent = active ? (stateSellerSortDir === 'asc' ? '↑' : '↓') : '↕';
+  });
+}
+
+function setSellerRankMode(mode) {
+  stateSellerRankMode = mode || 'high';
+  stateSellerSortDir = 'desc';
+  syncSellerSortIndicators();
+  renderSellerRankings();
+}
+
+function sortSellerByCol(col) {
+  const currentCol = stateSellerRankMode === 'sold_high' ? 'sold' : stateSellerRankMode;
+  if (currentCol === col) {
+    stateSellerSortDir = stateSellerSortDir === 'desc' ? 'asc' : 'desc';
+  } else {
+    stateSellerRankMode = col;
+    stateSellerSortDir = col === 'alias' ? 'asc' : 'desc';
+  }
+  syncSellerSortIndicators();
   renderSellerRankings();
 }
 
@@ -2153,22 +2188,38 @@ function renderSellerRankings() {
   if (stateSellerHideZero) {
     rows = rows.filter(r => Number(r.market_total || 0) > 0 || Number(r.cached_listed || 0) > 0 || Number(r.sold_total || 0) > 0);
   }
+  syncSellerSortIndicators();
+  const mult = stateSellerSortDir === 'asc' ? -1 : 1;
   rows.sort((a, b) => {
+    if (stateSellerRankMode === 'alias') {
+      const cmp = String(a.alias || a.account || '').localeCompare(String(b.alias || b.account || ''), 'zh-CN');
+      return stateSellerSortDir === 'asc' ? cmp : -cmp;
+    }
+    if (stateSellerRankMode === 'price') {
+      const d1 = Number(b.max_listed_divine || 0) - Number(a.max_listed_divine || 0);
+      if (d1 !== 0) return d1 * mult;
+      return (Number(b.avg_listed_divine || 0) - Number(a.avg_listed_divine || 0)) * mult;
+    }
     if (stateSellerRankMode === 'total') {
       const d1 = Number(b.market_total || 0) - Number(a.market_total || 0);
-      return d1 !== 0 ? d1 : (Number(b.listed_high_count || 0) - Number(a.listed_high_count || 0));
+      if (d1 !== 0) return d1 * mult;
+      return (Number(b.listed_high_count || 0) - Number(a.listed_high_count || 0)) * mult;
     }
     if (stateSellerRankMode === 'sold_high') {
       const d1 = Number(b.sold_high_count || 0) - Number(a.sold_high_count || 0);
-      return d1 !== 0 ? d1 : (Number(b.sold_total || 0) - Number(a.sold_total || 0));
+      if (d1 !== 0) return d1 * mult;
+      return (Number(b.sold_total || 0) - Number(a.sold_total || 0)) * mult;
     }
     if (stateSellerRankMode === 'sold') {
       const d1 = Number(b.sold_total || 0) - Number(a.sold_total || 0);
-      return d1 !== 0 ? d1 : (Number(b.sold_high_count || 0) - Number(a.sold_high_count || 0));
+      if (d1 !== 0) return d1 * mult;
+      return (Number(b.sold_high_count || 0) - Number(a.sold_high_count || 0)) * mult;
     }
     const d1 = Number(b.listed_high_count || 0) - Number(a.listed_high_count || 0);
-    if (d1 !== 0) return d1;
-    return Number(b.market_total || 0) - Number(a.market_total || 0);
+    if (d1 !== 0) return d1 * mult;
+    const d2 = Number(b.listed_high_pct || 0) - Number(a.listed_high_pct || 0);
+    if (d2 !== 0) return d2 * mult;
+    return (Number(b.market_total || 0) - Number(a.market_total || 0)) * mult;
   });
 
   if (!rows.length) {
@@ -2229,12 +2280,41 @@ function toggleAnaCraftable() {
   loadAnalytics();
 }
 
-function setAnaRankMode(mode) {
-  stateAnaRankMode = mode || 'sold';
+function syncBaseSortIndicators() {
   ['sold', 'fast', 'listed'].forEach(k => {
     const el = document.getElementById('arank-' + k);
     if (el) el.classList.toggle('active', stateAnaRankMode === k);
   });
+  ['label', 'sold', 'price', 'speed'].forEach(col => {
+    const th = document.querySelector(`th.sortable[data-bcol="${col}"]`);
+    const ind = document.getElementById('bind-' + col);
+    const active = col === stateBaseSortCol;
+    if (th) th.classList.toggle('active', active);
+    if (ind) ind.textContent = active ? (stateBaseSortDir === 'asc' ? '↑' : '↓') : '↕';
+  });
+}
+
+function setAnaRankMode(mode) {
+  stateAnaRankMode = mode || 'sold';
+  if (stateAnaRankMode === 'fast') {
+    stateBaseSortCol = 'speed';
+    stateBaseSortDir = 'asc';
+  } else {
+    stateBaseSortCol = 'sold';
+    stateBaseSortDir = 'desc';
+  }
+  syncBaseSortIndicators();
+  renderAnalyticsTables();
+}
+
+function sortBaseByCol(col) {
+  if (stateBaseSortCol === col) {
+    stateBaseSortDir = stateBaseSortDir === 'desc' ? 'asc' : 'desc';
+  } else {
+    stateBaseSortCol = col;
+    stateBaseSortDir = (col === 'speed' || col === 'label') ? 'asc' : 'desc';
+  }
+  syncBaseSortIndicators();
   renderAnalyticsTables();
 }
 
@@ -2266,9 +2346,38 @@ function renderAnalyticsTables() {
     tbody.innerHTML = '<tr><td colspan="6" class="empty">正在统计实盘数据…</td></tr>';
     return;
   }
-  const rows = stateAnaRankMode === 'fast'
+  const rawRows = stateAnaRankMode === 'fast'
     ? (d.fastest_bases || [])
     : (stateAnaRankMode === 'listed' ? (d.top_listed_bases || []) : (d.top_sold_bases || []));
+
+  const rows = rawRows.slice();
+  const bMult = stateBaseSortDir === 'asc' ? -1 : 1;
+  rows.sort((a, b) => {
+    if (stateBaseSortCol === 'label') {
+      const cmp = String(a.label || '').localeCompare(String(b.label || ''), 'zh-CN');
+      return stateBaseSortDir === 'asc' ? cmp : -cmp;
+    }
+    if (stateBaseSortCol === 'price') {
+      const pa = Number(a.avg_sold_divine ?? a.avg_listed_divine ?? 0);
+      const pb = Number(b.avg_sold_divine ?? b.avg_listed_divine ?? 0);
+      if (pb !== pa) return (pb - pa) * bMult;
+      return (Number(b.max_divine || 0) - Number(a.max_divine || 0)) * bMult;
+    }
+    if (stateBaseSortCol === 'speed') {
+      const da = a.avg_duration_seconds === null || a.avg_duration_seconds === undefined ? 99999999 : Number(a.avg_duration_seconds);
+      const db = b.avg_duration_seconds === null || b.avg_duration_seconds === undefined ? 99999999 : Number(b.avg_duration_seconds);
+      if (da !== db) return stateBaseSortDir === 'asc' ? (da - db) : (db - da);
+      return Number(b.sold_count || 0) - Number(a.sold_count || 0);
+    }
+    if (stateAnaRankMode === 'listed') {
+      const d1 = Number(b.listed_count || 0) - Number(a.listed_count || 0);
+      if (d1 !== 0) return d1 * bMult;
+    }
+    const d1 = Number(b.sold_count || 0) - Number(a.sold_count || 0);
+    if (d1 !== 0) return d1 * bMult;
+    return (Number(b.listed_count || 0) - Number(a.listed_count || 0)) * bMult;
+  });
+  syncBaseSortIndicators();
 
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="6" class="empty">当前筛选条件下暂无足够底材样本（可放宽最低神圣石门槛或取消仅看稀有品）。</td></tr>';
