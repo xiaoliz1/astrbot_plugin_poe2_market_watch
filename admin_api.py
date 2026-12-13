@@ -12,6 +12,17 @@ from .analytics import (
     format_seller_ranking_text,
     listing_meets_divine_threshold,
 )
+from .item_filters import (
+    POE2_SLOT_GROUPS,
+    VALID_SLOT_IDS,
+    compute_slot_counts,
+    evaluate_item_mod_filters,
+    extract_hot_mod_suggestions,
+    infer_item_slot,
+    item_matches_slot,
+    parse_mod_exclude,
+    parse_mod_rules,
+)
 from .localization import canonical_currency, parse_price_threshold
 from .models import (
     DEFAULT_GROUP,
@@ -287,6 +298,7 @@ class MarketAdminService:
             "total_notified": total_notified,
             "total_sold": sum(int(t.total_sold or 0) for t in targets),
             "groups": groups,
+            "slot_groups": POE2_SLOT_GROUPS,
             "warnings": warnings,
         }
 
@@ -613,6 +625,10 @@ class MarketAdminService:
         owner: str = "",
         sniper_only: bool = False,
         status: str = "",
+        slot: str = "",
+        mod_mode: str = "and",
+        mod_rules: Any = None,
+        mod_exclude: str = "",
         limit: int = 60,
     ) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
@@ -623,6 +639,12 @@ class MarketAdminService:
         owner_filter = str(owner or "").strip()
         owner_low = owner_filter.casefold()
         status_filter = str(status or "").strip().casefold()
+        slot_filter = str(slot or "").strip().lower()
+        if slot_filter not in VALID_SLOT_IDS:
+            slot_filter = ""
+        parsed_mod_rules = parse_mod_rules(mod_rules)
+        parsed_mod_exclude = parse_mod_exclude(mod_exclude)
+        eff_mod_mode = "or" if str(mod_mode or "and").strip().lower() == "or" else "and"
         currency_filter = canonical_currency(currency) if str(currency or "").strip() else ""
         sort_mode = str(sort or "time_desc").strip().lower()
         if sort_mode not in {"time_desc", "time_asc", "price_desc", "price_asc"}:
@@ -637,6 +659,8 @@ class MarketAdminService:
         rates = self.plugin._engine.current_rates
         sniper_keywords = list(getattr(self.plugin, "_sniper_keywords", []) or [])
         sniper_hit_total = 0
+        pre_slot_listings: list[dict[str, Any]] = []
+        slot_matched_listings: list[dict[str, Any]] = []
         items: list[dict[str, Any]] = []
         async with self.plugin._state_lock:
             for target in self.plugin._targets.values():
@@ -694,6 +718,18 @@ class MarketAdminService:
                         ).casefold()
                         if search_q not in haystack:
                             continue
+                    pre_slot_listings.append(listing)
+                    if slot_filter and not item_matches_slot(listing, slot_filter):
+                        continue
+                    slot_matched_listings.append(listing)
+                    mod_ok, matched_mod_indices = evaluate_item_mod_filters(
+                        listing,
+                        mod_rules=parsed_mod_rules,
+                        mod_mode=eff_mod_mode,
+                        mod_exclude=parsed_mod_exclude,
+                    )
+                    if not mod_ok:
+                        continue
                     enriched = dict(listing)
                     enriched["sale_status"] = str(enriched.get("sale_status") or default_status)
                     sniper_hits = match_sniper_keywords(enriched, sniper_keywords)
@@ -702,6 +738,8 @@ class MarketAdminService:
                     if sniper_only and not sniper_hits:
                         continue
                     enriched["sniper_hits"] = sniper_hits
+                    enriched["matched_mod_indices"] = matched_mod_indices
+                    enriched["item_slot"] = infer_item_slot(listing)
                     enriched["target_key"] = target.key
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
@@ -762,6 +800,8 @@ class MarketAdminService:
             "currency": currency_filter,
             "sniper_keywords": sniper_keywords,
             "sniper_hit_count": sniper_hit_total,
+            "slot_counts": compute_slot_counts(pre_slot_listings),
+            "hot_mods": extract_hot_mod_suggestions(slot_matched_listings, limit=16),
         }
 
     async def get_sniper_keywords(self) -> dict[str, Any]:
@@ -792,6 +832,10 @@ class MarketAdminService:
         include_relisted: bool = False,
         min_divine: float = 0.0,
         sort: str = "sold_desc",
+        slot: str = "",
+        mod_mode: str = "and",
+        mod_rules: Any = None,
+        mod_exclude: str = "",
         limit: int = 80,
     ) -> dict[str, Any]:
         """Return inferred sold / relisted items and hot-seller analytics."""
@@ -800,6 +844,12 @@ class MarketAdminService:
         account_filter = normalize_account_key(account)
         search_q = str(q or "").strip().casefold()
         conf_filter = str(confidence or "").strip().casefold()
+        slot_filter = str(slot or "").strip().lower()
+        if slot_filter not in VALID_SLOT_IDS:
+            slot_filter = ""
+        parsed_mod_rules = parse_mod_rules(mod_rules)
+        parsed_mod_exclude = parse_mod_exclude(mod_exclude)
+        eff_mod_mode = "or" if str(mod_mode or "and").strip().lower() == "or" else "and"
         sort_mode = str(sort or "sold_desc").strip().lower()
         if sort_mode not in {"sold_desc", "duration_asc", "price_desc"}:
             sort_mode = "sold_desc"
@@ -813,6 +863,8 @@ class MarketAdminService:
         rates = self.plugin._engine.current_rates
         sniper_keywords = list(getattr(self.plugin, "_sniper_keywords", []) or [])
 
+        pre_slot_listings: list[dict[str, Any]] = []
+        slot_matched_listings: list[dict[str, Any]] = []
         items: list[dict[str, Any]] = []
         stat_sold_count = 0
         stat_high_conf = 0
@@ -860,10 +912,24 @@ class MarketAdminService:
                         ).casefold()
                         if search_q not in haystack:
                             continue
+                    pre_slot_listings.append(row)
+                    if slot_filter and not item_matches_slot(row, slot_filter):
+                        continue
+                    slot_matched_listings.append(row)
+                    mod_ok, matched_mod_indices = evaluate_item_mod_filters(
+                        row,
+                        mod_rules=parsed_mod_rules,
+                        mod_mode=eff_mod_mode,
+                        mod_exclude=parsed_mod_exclude,
+                    )
+                    if not mod_ok:
+                        continue
 
                     enriched = dict(row)
                     enriched["sale_status"] = s_status
                     enriched["sale_confidence"] = s_conf
+                    enriched["matched_mod_indices"] = matched_mod_indices
+                    enriched["item_slot"] = infer_item_slot(row)
                     enriched["target_key"] = target.key
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
@@ -935,6 +1001,8 @@ class MarketAdminService:
             "items": result_items,
             "total": len(items),
             "sort": sort_mode,
+            "slot_counts": compute_slot_counts(pre_slot_listings),
+            "hot_mods": extract_hot_mod_suggestions(slot_matched_listings, limit=16),
             "stats": {
                 "total_sold": stat_sold_count,
                 "high_conf_count": stat_high_conf,
@@ -980,6 +1048,10 @@ class MarketAdminService:
     @staticmethod
     def _sanitize_filter_payload(raw: Any) -> dict[str, Any]:
         src = raw if isinstance(raw, dict) else {}
+        slot_val = str(src.get("slot", "") or "").strip().lower()
+        if slot_val not in VALID_SLOT_IDS:
+            slot_val = ""
+        mod_mode = "or" if str(src.get("mod_mode", "and") or "and").strip().lower() == "or" else "and"
         return {
             "q": str(src.get("q", "") or "").strip()[:80],
             "group": str(src.get("group", "") or "").strip()[:40],
@@ -991,6 +1063,10 @@ class MarketAdminService:
             "sort": str(src.get("sort", "time_desc") or "time_desc").strip()[:20],
             "min_divine": str(src.get("min_divine", "") or "").strip()[:16],
             "sniper_only": bool(src.get("sniper_only", False)),
+            "slot": slot_val,
+            "mod_mode": mod_mode,
+            "mod_rules": parse_mod_rules(src.get("mod_rules")),
+            "mod_exclude": str(src.get("mod_exclude", "") or "").strip()[:120],
         }
 
     @staticmethod
@@ -999,6 +1075,10 @@ class MarketAdminService:
         sort_val = str(src.get("sort", "sold_desc") or "sold_desc").strip()[:20]
         if sort_val not in {"sold_desc", "duration_asc", "price_desc"}:
             sort_val = "sold_desc"
+        slot_val = str(src.get("slot", "") or "").strip().lower()
+        if slot_val not in VALID_SLOT_IDS:
+            slot_val = ""
+        mod_mode = "or" if str(src.get("mod_mode", "and") or "and").strip().lower() == "or" else "and"
         return {
             "q": str(src.get("q", "") or "").strip()[:80],
             "group": str(src.get("group", "") or "").strip()[:40],
@@ -1008,6 +1088,10 @@ class MarketAdminService:
             "high_conf": bool(src.get("high_conf", False)),
             "fast_only": bool(src.get("fast_only", False)),
             "include_relisted": bool(src.get("include_relisted", False)),
+            "slot": slot_val,
+            "mod_mode": mod_mode,
+            "mod_rules": parse_mod_rules(src.get("mod_rules")),
+            "mod_exclude": str(src.get("mod_exclude", "") or "").strip()[:120],
         }
 
     async def get_saved_filters(self) -> dict[str, Any]:
@@ -1551,6 +1635,10 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     owner=str(q.get("owner", "") or ""),
                     sniper_only=sniper_only,
                     status=str(q.get("status", "") or ""),
+                    slot=str(q.get("slot", "") or ""),
+                    mod_mode=str(q.get("mod_mode", "and") or "and"),
+                    mod_rules=str(q.get("mod_rules", "") or ""),
+                    mod_exclude=str(q.get("mod_exclude", "") or ""),
                     limit=limit,
                 )
             )
@@ -1625,6 +1713,10 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     include_relisted=include_relisted,
                     min_divine=min_divine,
                     sort=str(q.get("sort", "sold_desc") or "sold_desc"),
+                    slot=str(q.get("slot", "") or ""),
+                    mod_mode=str(q.get("mod_mode", "and") or "and"),
+                    mod_rules=str(q.get("mod_rules", "") or ""),
+                    mod_exclude=str(q.get("mod_exclude", "") or ""),
                     limit=limit,
                 )
             )

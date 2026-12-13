@@ -327,6 +327,10 @@ class MarketWatchWebServer:
                 owner=request.query.get("owner", ""),
                 sniper_only=sniper_only,
                 status=request.query.get("status", ""),
+                slot=request.query.get("slot", ""),
+                mod_mode=request.query.get("mod_mode", "and"),
+                mod_rules=request.query.get("mod_rules", ""),
+                mod_exclude=request.query.get("mod_exclude", ""),
                 limit=limit,
             )
         )
@@ -359,6 +363,10 @@ class MarketWatchWebServer:
                 include_relisted=include_relisted,
                 min_divine=min_divine,
                 sort=request.query.get("sort", "sold_desc"),
+                slot=request.query.get("slot", ""),
+                mod_mode=request.query.get("mod_mode", "and"),
+                mod_rules=request.query.get("mod_rules", ""),
+                mod_exclude=request.query.get("mod_exclude", ""),
                 limit=limit,
             )
         )

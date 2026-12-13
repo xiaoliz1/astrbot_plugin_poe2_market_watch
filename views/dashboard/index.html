@@ -297,6 +297,122 @@
   }
   .sold-kpi .k { font-size: 11.5px; color: var(--muted); }
   .sold-kpi .v { font-size: 19px; font-weight: 700; margin-top: 2px; color: var(--green); }
+  .mod-line.matched {
+    background: rgba(240, 200, 105, 0.16);
+    border-left: 2px solid var(--gold-bright);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: #fff6dc;
+    font-weight: 600;
+  }
+  .adv-filter-panel {
+    display: none;
+    background: #10141f;
+    border: 1px solid rgba(200, 155, 60, 0.42);
+    border-radius: 12px;
+    padding: 13px 15px;
+    margin-bottom: 12px;
+  }
+  .adv-filter-panel.show { display: block; }
+  .poe2db-slot-table {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .poe2db-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .poe2db-grp-btn {
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 2px 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 700;
+    min-width: 72px;
+    text-align: left;
+  }
+  .poe2db-grp-btn:hover { color: var(--text); border-color: var(--border); }
+  .poe2db-grp-btn.active {
+    color: #0c0e14;
+    background: var(--gold-bright);
+    border-color: var(--gold-bright);
+  }
+  .poe2db-sep { color: #3a445e; user-select: none; }
+  .poe2db-slot-btn {
+    color: #e2b866;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 2px 7px;
+    cursor: pointer;
+    font-size: 13px;
+    transition: all 0.12s;
+  }
+  .poe2db-slot-btn:hover { background: rgba(200, 155, 60, 0.14); border-color: rgba(200, 155, 60, 0.45); color: #ffe094; }
+  .poe2db-slot-btn.active {
+    background: rgba(200, 155, 60, 0.28);
+    border-color: var(--gold-bright);
+    color: #fff2c4;
+    font-weight: 700;
+  }
+  .poe2db-slot-btn.zero { opacity: 0.48; }
+  .poe2db-slot-btn .cnt { font-size: 11px; color: var(--muted); margin-left: 3px; }
+  .poe2db-slot-btn.active .cnt { color: #ffe094; }
+  .mod-filter-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .mod-rules-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 9px; }
+  .mod-rule-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .mod-rule-row select { padding: 6px 9px; font-size: 12px; }
+  .mod-rule-row input.mod-kw { flex: 1; min-width: 190px; padding: 6px 10px; font-size: 12.5px; }
+  .mod-rule-row input.mod-num { width: 88px; padding: 6px 9px; font-size: 12.5px; }
+  .hot-mods-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.08);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .hot-mod-chip {
+    background: #171d2c;
+    border: 1px solid #2b354e;
+    color: #cdd8f0;
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .hot-mod-chip:hover { border-color: var(--gold); color: var(--gold-bright); background: rgba(200, 155, 60, 0.12); }
+  .btn.filter-active {
+    background: rgba(200, 155, 60, 0.22);
+    border-color: var(--gold-bright);
+    color: var(--gold-bright);
+  }
   .cat-grid {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
     gap: 10px; margin-bottom: 16px;
@@ -509,9 +625,30 @@
         <option value="price_asc">💰 价格：从低到高</option>
       </select>
       <input class="input" id="feedMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadFeed()" title="仅显示折合价格 ≥ 指定神圣石的物品">
+      <button class="btn" id="btnToggleAdv-feed" onclick="toggleAdvFilterPanel('feed')" title="按 PoE2 装备部位与多条词缀精准筛选">🧩 部位/词缀筛选</button>
       <button class="btn" onclick="loadFeed()">刷新列表</button>
       <button class="btn primary" onclick="openSaveFilterModal('feed')" title="保存当前筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
       <button class="btn" onclick="resetFeedFilters()" title="清空所有筛选条件">重置</button>
+    </div>
+    <div class="adv-filter-panel" id="advPanel-feed">
+      <div class="poe2db-slot-table" id="slotTable-feed"></div>
+      <div class="mod-filter-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13px;color:var(--gold-bright)">✨ 多词缀筛选</strong>
+          <select id="modMode-feed" onchange="onAdvFilterChanged('feed')" style="padding:4px 9px;font-size:12px">
+            <option value="and">同时满足全部词缀 (AND)</option>
+            <option value="or">满足任意一条词缀 (OR)</option>
+          </select>
+          <button class="btn sm" onclick="addModRuleRow('feed')">+ 添加词缀条件</button>
+          <input class="input" id="modExclude-feed" placeholder="排除词缀（逗号分隔，如 已腐化）" style="width:230px;padding:5px 9px;font-size:12px" oninput="debouncedAdvFilterChanged('feed')">
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm" onclick="clearAdvFilter('feed')">清空部位/词缀</button>
+          <button class="btn sm primary" onclick="onAdvFilterChanged('feed')">应用筛选</button>
+        </div>
+      </div>
+      <div class="mod-rules-list" id="modRules-feed"></div>
+      <div class="hot-mods-bar" id="hotMods-feed"></div>
     </div>
     <div class="sort-bar" id="savedFiltersBar" style="display:none;padding:6px 12px;margin-bottom:10px">
       <div class="sort-chips" id="savedFilterChips"></div>
@@ -551,9 +688,30 @@
         <option value="price_desc">💰 成交价最高优先</option>
       </select>
       <input class="input" id="soldMinDiv" type="number" min="0" step="1" placeholder="最低神圣石" style="width:110px" oninput="debouncedLoadSold()">
+      <button class="btn" id="btnToggleAdv-sold" onclick="toggleAdvFilterPanel('sold')" title="按 PoE2 装备部位与多条词缀精准筛选成交品">🧩 部位/词缀筛选</button>
       <button class="btn" onclick="loadSold()">刷新成交榜</button>
       <button class="btn primary" onclick="openSaveFilterModal('sold')" title="保存当前成交榜筛选条件为默认，或存为快捷方案">💾 保存筛选</button>
       <button class="btn" onclick="resetSoldFilters()" title="清空成交榜筛选条件">重置</button>
+    </div>
+    <div class="adv-filter-panel" id="advPanel-sold">
+      <div class="poe2db-slot-table" id="slotTable-sold"></div>
+      <div class="mod-filter-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13px;color:var(--gold-bright)">✨ 多词缀筛选（成交榜）</strong>
+          <select id="modMode-sold" onchange="onAdvFilterChanged('sold')" style="padding:4px 9px;font-size:12px">
+            <option value="and">同时满足全部词缀 (AND)</option>
+            <option value="or">满足任意一条词缀 (OR)</option>
+          </select>
+          <button class="btn sm" onclick="addModRuleRow('sold')">+ 添加词缀条件</button>
+          <input class="input" id="modExclude-sold" placeholder="排除词缀（逗号分隔，如 已腐化）" style="width:230px;padding:5px 9px;font-size:12px" oninput="debouncedAdvFilterChanged('sold')">
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm" onclick="clearAdvFilter('sold')">清空部位/词缀</button>
+          <button class="btn sm primary" onclick="onAdvFilterChanged('sold')">应用筛选</button>
+        </div>
+      </div>
+      <div class="mod-rules-list" id="modRules-sold"></div>
+      <div class="hot-mods-bar" id="hotMods-sold"></div>
     </div>
     <div class="sort-bar" id="savedSoldFiltersBar" style="display:none;padding:6px 12px;margin-bottom:10px">
       <div class="sort-chips" id="savedSoldFilterChips"></div>
@@ -1100,6 +1258,11 @@ let stateSavedFilters = {default: null, presets: [], sold_default: null, sold_pr
 let _defaultFilterApplied = false;
 let _soldDefaultFilterApplied = false;
 let _saveFilterScope = 'feed';
+let stateSlotGroups = [];
+const stateAdvFilter = {
+  feed: {slot: '', mod_mode: 'and', mod_rules: [{text: '', min: '', kind: ''}], mod_exclude: '', slot_counts: {}, hot_mods: []},
+  sold: {slot: '', mod_mode: 'and', mod_rules: [{text: '', min: '', kind: ''}], mod_exclude: '', slot_counts: {}, hot_mods: []},
+};
 let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
 
@@ -1243,7 +1406,7 @@ function fmtTime(iso) {
   return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function fmtModLine(raw) {
+function fmtModLine(raw, isMatched = false) {
   let text = String(raw || '');
   const tags = [];
   for (let i = 0; i < 2; i++) {
@@ -1258,7 +1421,7 @@ function fmtModLine(raw) {
     const cls = isT1 ? 't1' : (isTier ? 'tier' : 'cat');
     return `<span class="mtag ${cls}">${esc(t)}</span>`;
   }).join('');
-  return `<div class="mod-line">${tagHtml}<span>${esc(text)}</span></div>`;
+  return `<div class="mod-line${isMatched ? ' matched' : ''}">${tagHtml}<span>${esc(text)}</span></div>`;
 }
 
 function channelLinkHtml(url) {
@@ -1282,7 +1445,8 @@ function renderItemCard(it, showSeller = true) {
   const saleStatus = String(it.sale_status || '');
   const divEst = (it.divine_value && it.price_currency && !['divine','divineorb'].includes(String(it.price_currency).toLowerCase()) && it.divine_value >= 0.01)
     ? `<small>≈ ${Number(it.divine_value).toFixed(2)} 神圣石</small>` : '';
-  const modsHtml = (it.mods || []).map(fmtModLine).join('');
+  const matchedIdxSet = new Set(Array.isArray(it.matched_mod_indices) ? it.matched_mod_indices : []);
+  const modsHtml = (it.mods || []).map((m, idx) => fmtModLine(m, matchedIdxSet.has(idx))).join('');
   const iconHtml = it.icon ? `<img src="${esc(it.icon)}" alt="" loading="lazy">` : `<span style="color:var(--muted);font-size:13px">${esc(rarity)}</span>`;
   const specTitle = it.specialty ? ` title="${esc(it.specialty)}"` : '';
   const sellerHtml = showSeller
@@ -1364,6 +1528,18 @@ async function loadOverview() {
   document.getElementById('statTargets').textContent = `${d.enabled_targets} / ${d.total_targets}`;
   const coldCount = Number(d.cold_targets || 0);
   stateSniperKeywords = Array.isArray(d.sniper_keywords) ? d.sniper_keywords : [];
+  if (Array.isArray(d.slot_groups) && d.slot_groups.length) {
+    const firstInit = stateSlotGroups.length === 0;
+    stateSlotGroups = d.slot_groups;
+    renderSlotTable('feed');
+    renderSlotTable('sold');
+    if (firstInit) {
+      renderModRulesList('feed');
+      renderModRulesList('sold');
+      renderHotModsBar('feed');
+      renderHotModsBar('sold');
+    }
+  }
   if (d.saved_filters && typeof d.saved_filters === 'object') {
     stateSavedFilters = {
       default: d.saved_filters.default || null,
@@ -2033,7 +2209,13 @@ async function loadFeed() {
   if (sort) params.sort = sort;
   if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
   if (stateFeedSniperOnly) params.sniper_only = '1';
+  attachAdvFilterParams('feed', params);
   const res = await apiGet('feed', params);
+  stateAdvFilter.feed.slot_counts = (res && res.slot_counts) ? res.slot_counts : {};
+  stateAdvFilter.feed.hot_mods = (res && Array.isArray(res.hot_mods)) ? res.hot_mods : [];
+  renderSlotTable('feed');
+  renderHotModsBar('feed');
+  updateAdvToggleBadge('feed');
   const items = (res && res.items) ? res.items : [];
   const total = (res && typeof res.total === 'number') ? res.total : items.length;
   const sniperHitCount = (res && typeof res.sniper_hit_count === 'number') ? res.sniper_hit_count : 0;
@@ -2114,8 +2296,14 @@ async function loadSold() {
   if (stateSoldHighConf) params.confidence = 'high';
   if (stateSoldFastOnly) params.fast_only = '1';
   if (stateSoldIncludeRelisted) params.include_relisted = '1';
+  attachAdvFilterParams('sold', params);
 
   const res = await apiGet('sold', params);
+  stateAdvFilter.sold.slot_counts = (res && res.slot_counts) ? res.slot_counts : {};
+  stateAdvFilter.sold.hot_mods = (res && Array.isArray(res.hot_mods)) ? res.hot_mods : [];
+  renderSlotTable('sold');
+  renderHotModsBar('sold');
+  updateAdvToggleBadge('sold');
   const items = (res && res.items) ? res.items : [];
   const total = (res && typeof res.total === 'number') ? res.total : items.length;
   const st = (res && res.stats) ? res.stats : {};
@@ -2998,6 +3186,266 @@ async function refreshLeagueNow() {
   } catch (e) { showToast('刷新失败：' + e.message); }
 }
 
+function getSlotLabelById(slotId) {
+  if (!slotId) return '';
+  for (const grp of stateSlotGroups) {
+    if (grp.id === slotId) return grp.label;
+    for (const s of (grp.slots || [])) {
+      if (s.id === slotId) return s.label;
+    }
+  }
+  return slotId;
+}
+
+function getCleanModRules(scope) {
+  const st = stateAdvFilter[scope];
+  if (!st || !Array.isArray(st.mod_rules)) return [];
+  return st.mod_rules
+    .map(r => ({
+      text: String((r && r.text) || '').trim(),
+      min: (r && r.min !== '' && r.min !== null && r.min !== undefined) ? Number(r.min) : null,
+      kind: String((r && r.kind) || '').trim(),
+    }))
+    .filter(r => (r.text || r.kind) && (r.min === null || !Number.isNaN(r.min)));
+}
+
+function attachAdvFilterParams(scope, params) {
+  const st = stateAdvFilter[scope];
+  if (!st) return;
+  if (st.slot) params.slot = st.slot;
+  const rules = getCleanModRules(scope);
+  if (rules.length) {
+    params.mod_mode = st.mod_mode === 'or' ? 'or' : 'and';
+    params.mod_rules = JSON.stringify(rules);
+  }
+  const ex = String(st.mod_exclude || '').trim();
+  if (ex) params.mod_exclude = ex;
+}
+
+function countActiveAdvFilters(scope) {
+  const st = stateAdvFilter[scope];
+  if (!st) return 0;
+  let n = 0;
+  if (st.slot) n += 1;
+  n += getCleanModRules(scope).length;
+  if (String(st.mod_exclude || '').trim()) n += 1;
+  return n;
+}
+
+function updateAdvToggleBadge(scope) {
+  const btn = document.getElementById('btnToggleAdv-' + scope);
+  if (!btn) return;
+  const cnt = countActiveAdvFilters(scope);
+  const slotLbl = stateAdvFilter[scope].slot ? getSlotLabelById(stateAdvFilter[scope].slot) : '';
+  if (cnt > 0) {
+    btn.classList.add('filter-active');
+    btn.textContent = slotLbl ? `🧩 ${slotLbl} · 筛选(${cnt})` : `🧩 部位/词缀(${cnt})`;
+  } else {
+    btn.classList.remove('filter-active');
+    btn.textContent = '🧩 部位/词缀筛选';
+  }
+}
+
+function toggleAdvFilterPanel(scope) {
+  const panel = document.getElementById('advPanel-' + scope);
+  if (!panel) return;
+  const open = !panel.classList.contains('show');
+  panel.classList.toggle('show', open);
+  if (open) renderAdvFilterPanel(scope);
+}
+
+function selectAdvSlot(scope, slotId) {
+  const st = stateAdvFilter[scope];
+  st.slot = (st.slot === slotId) ? '' : slotId;
+  renderSlotTable(scope);
+  updateAdvToggleBadge(scope);
+  if (scope === 'sold') loadSold();
+  else loadFeed();
+}
+
+function renderSlotTable(scope) {
+  const box = document.getElementById('slotTable-' + scope);
+  if (!box) return;
+  if (!stateSlotGroups.length) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--muted)">正在加载 PoE2 装备部位列表…</div>';
+    return;
+  }
+  const st = stateAdvFilter[scope];
+  const counts = st.slot_counts || {};
+  const activeSlot = st.slot || '';
+  const allBtn = `<div class="poe2db-row" style="margin-bottom:2px">
+    <button class="poe2db-grp-btn ${!activeSlot ? 'active' : ''}" onclick="selectAdvSlot('${scope}', '')">全部部位</button>
+    <span style="font-size:11.5px;color:var(--muted)">点击大类或具体装备类型快速过滤（支持与多词缀叠加并保存）</span>
+  </div>`;
+  const rows = stateSlotGroups.map(grp => {
+    const gCnt = Number(counts[grp.id] || 0);
+    const gAct = activeSlot === grp.id ? 'active' : '';
+    const slotBtns = (grp.slots || []).map(s => {
+      const c = Number(counts[s.id] || 0);
+      const act = activeSlot === s.id ? 'active' : '';
+      const zeroCls = c === 0 && !act ? 'zero' : '';
+      return `<button class="poe2db-slot-btn ${act} ${zeroCls}" onclick="selectAdvSlot('${scope}', '${esc(s.id)}')">${esc(s.label)}${c > 0 ? `<span class="cnt">(${c})</span>` : ''}</button>`;
+    }).join('<span class="poe2db-sep">·</span>');
+    return `<div class="poe2db-row">
+      <button class="poe2db-grp-btn ${gAct}" onclick="selectAdvSlot('${scope}', '${esc(grp.id)}')" title="筛选全部${esc(grp.label)}">${esc(grp.label)}${gCnt > 0 ? ` (${gCnt})` : ''}</button>
+      <span class="poe2db-sep">·</span>
+      ${slotBtns}
+    </div>`;
+  }).join('');
+  box.innerHTML = allBtn + rows;
+}
+
+function renderModRulesList(scope) {
+  const box = document.getElementById('modRules-' + scope);
+  if (!box) return;
+  const st = stateAdvFilter[scope];
+  if (!Array.isArray(st.mod_rules) || !st.mod_rules.length) {
+    st.mod_rules = [{text: '', min: '', kind: ''}];
+  }
+  box.innerHTML = st.mod_rules.map((r, idx) => `
+    <div class="mod-rule-row">
+      <select onchange="updateModRuleField('${scope}', ${idx}, 'kind', this.value)">
+        <option value="" ${!r.kind ? 'selected' : ''}>全部词缀</option>
+        <option value="prefix" ${r.kind === 'prefix' ? 'selected' : ''}>仅前缀 (P)</option>
+        <option value="suffix" ${r.kind === 'suffix' ? 'selected' : ''}>仅后缀 (S)</option>
+        <option value="t1" ${r.kind === 't1' ? 'selected' : ''}>仅 T1 (P1/S1)</option>
+        <option value="implicit" ${r.kind === 'implicit' ? 'selected' : ''}>基底词缀</option>
+        <option value="fractured" ${r.kind === 'fractured' ? 'selected' : ''}>分裂词缀</option>
+        <option value="desecrated" ${r.kind === 'desecrated' ? 'selected' : ''}>亵渎词缀</option>
+        <option value="enchant" ${r.kind === 'enchant' ? 'selected' : ''}>附魔/涂油</option>
+      </select>
+      <input class="input mod-kw" value="${esc(r.text || '')}" placeholder="输入词缀关键词（如：所有法术技能等级、移动速度、暴击、物理伤害）" oninput="updateModRuleField('${scope}', ${idx}, 'text', this.value, true)">
+      <input class="input mod-num" type="number" step="any" value="${esc(r.min ?? '')}" placeholder="数值 ≥" title="可选：词缀数值下限（例如 移动速度 填 30，技能等级 填 3）" oninput="updateModRuleField('${scope}', ${idx}, 'min', this.value, true)">
+      <button class="btn sm danger" onclick="removeModRuleRow('${scope}', ${idx})" title="移除此条词缀">×</button>
+    </div>
+  `).join('');
+  const modeSel = document.getElementById('modMode-' + scope);
+  if (modeSel) modeSel.value = st.mod_mode === 'or' ? 'or' : 'and';
+  const exInp = document.getElementById('modExclude-' + scope);
+  if (exInp && exInp.value !== (st.mod_exclude || '')) exInp.value = st.mod_exclude || '';
+}
+
+function renderHotModsBar(scope) {
+  const bar = document.getElementById('hotMods-' + scope);
+  if (!bar) return;
+  const st = stateAdvFilter[scope];
+  const mods = Array.isArray(st.hot_mods) && st.hot_mods.length
+    ? st.hot_mods
+    : [
+        {text: '技能等级', count: 0},
+        {text: '移动速度', count: 0},
+        {text: '暴击率', count: 0},
+        {text: '暴击伤害', count: 0},
+        {text: '攻击速度', count: 0},
+        {text: '施法速度', count: 0},
+        {text: '生命上限', count: 0},
+        {text: '能量护盾', count: 0},
+        {text: '精魂', count: 0},
+        {text: '物理伤害', count: 0},
+        {text: '稀有度', count: 0},
+      ];
+  const slotLbl = st.slot ? `【${getSlotLabelById(st.slot)}】` : '当前';
+  bar.innerHTML = `<span>🔥 ${esc(slotLbl)}高频词缀（点击添加）：</span>` + mods.slice(0, 14).map(m =>
+    `<button class="hot-mod-chip" onclick="quickAddHotMod('${scope}', '${esc(m.text)}')">+ ${esc(m.text)}${m.count > 0 ? ` (${m.count})` : ''}</button>`
+  ).join('');
+}
+
+function renderAdvFilterPanel(scope) {
+  renderSlotTable(scope);
+  renderModRulesList(scope);
+  renderHotModsBar(scope);
+  updateAdvToggleBadge(scope);
+}
+
+let _advDebounceTimers = {feed: null, sold: null};
+function debouncedAdvFilterChanged(scope) {
+  const exInp = document.getElementById('modExclude-' + scope);
+  if (exInp) stateAdvFilter[scope].mod_exclude = exInp.value;
+  clearTimeout(_advDebounceTimers[scope]);
+  _advDebounceTimers[scope] = setTimeout(() => onAdvFilterChanged(scope), 320);
+}
+
+function onAdvFilterChanged(scope) {
+  const modeSel = document.getElementById('modMode-' + scope);
+  if (modeSel) stateAdvFilter[scope].mod_mode = modeSel.value === 'or' ? 'or' : 'and';
+  const exInp = document.getElementById('modExclude-' + scope);
+  if (exInp) stateAdvFilter[scope].mod_exclude = exInp.value;
+  updateAdvToggleBadge(scope);
+  if (scope === 'sold') loadSold();
+  else loadFeed();
+}
+
+function updateModRuleField(scope, idx, field, val, debounce = false) {
+  const st = stateAdvFilter[scope];
+  if (!st.mod_rules[idx]) return;
+  st.mod_rules[idx][field] = val;
+  updateAdvToggleBadge(scope);
+  if (debounce) {
+    clearTimeout(_advDebounceTimers[scope]);
+    _advDebounceTimers[scope] = setTimeout(() => onAdvFilterChanged(scope), 350);
+  } else {
+    onAdvFilterChanged(scope);
+  }
+}
+
+function addModRuleRow(scope) {
+  const st = stateAdvFilter[scope];
+  if (st.mod_rules.length >= 10) return showToast('最多同时添加 10 条词缀条件');
+  st.mod_rules.push({text: '', min: '', kind: ''});
+  renderModRulesList(scope);
+}
+
+function removeModRuleRow(scope, idx) {
+  const st = stateAdvFilter[scope];
+  st.mod_rules.splice(idx, 1);
+  if (!st.mod_rules.length) st.mod_rules.push({text: '', min: '', kind: ''});
+  renderModRulesList(scope);
+  onAdvFilterChanged(scope);
+}
+
+function quickAddHotMod(scope, modText) {
+  const st = stateAdvFilter[scope];
+  const emptyIdx = st.mod_rules.findIndex(r => !String(r.text || '').trim() && !r.kind);
+  if (emptyIdx >= 0) {
+    st.mod_rules[emptyIdx].text = modText;
+  } else if (st.mod_rules.length < 10) {
+    st.mod_rules.push({text: modText, min: '', kind: ''});
+  } else {
+    return showToast('最多同时添加 10 条词缀条件');
+  }
+  renderModRulesList(scope);
+  onAdvFilterChanged(scope);
+}
+
+function clearAdvFilter(scope) {
+  const st = stateAdvFilter[scope];
+  st.slot = '';
+  st.mod_mode = 'and';
+  st.mod_rules = [{text: '', min: '', kind: ''}];
+  st.mod_exclude = '';
+  renderAdvFilterPanel(scope);
+  if (scope === 'sold') loadSold();
+  else loadFeed();
+  showToast('已清空部位与词缀筛选');
+}
+
+function summarizeModRulesPart(f) {
+  const parts = [];
+  if (f.slot) parts.push(`部位:${getSlotLabelById(f.slot)}`);
+  const rules = Array.isArray(f.mod_rules) ? f.mod_rules.filter(r => r && (r.text || r.kind)) : [];
+  if (rules.length) {
+    const kindMap = {prefix: '前缀', suffix: '后缀', t1: 'T1', implicit: '基底', fractured: '分裂', desecrated: '亵渎', enchant: '附魔'};
+    const desc = rules.map(r => {
+      const kp = r.kind ? `[${kindMap[r.kind] || r.kind}]` : '';
+      const np = (r.min !== null && r.min !== undefined && r.min !== '') ? `≥${r.min}` : '';
+      return `${kp}${r.text || ''}${np}`;
+    }).join(f.mod_mode === 'or' ? ' / ' : ' + ');
+    parts.push(`词缀(${f.mod_mode === 'or' ? 'OR' : 'AND'}):${desc}`);
+  }
+  if (f.mod_exclude) parts.push(`排除:${f.mod_exclude}`);
+  return parts;
+}
+
 function getCurrentFeedFilterObj() {
   return {
     q: (document.getElementById('feedSearch') && document.getElementById('feedSearch').value.trim()) || '',
@@ -3010,6 +3458,10 @@ function getCurrentFeedFilterObj() {
     sort: (document.getElementById('feedSort') && document.getElementById('feedSort').value) || 'time_desc',
     min_divine: (document.getElementById('feedMinDiv') && document.getElementById('feedMinDiv').value.trim()) || '',
     sniper_only: !!stateFeedSniperOnly,
+    slot: stateAdvFilter.feed.slot || '',
+    mod_mode: stateAdvFilter.feed.mod_mode || 'and',
+    mod_rules: getCleanModRules('feed'),
+    mod_exclude: String(stateAdvFilter.feed.mod_exclude || '').trim(),
   };
 }
 
@@ -3030,9 +3482,22 @@ function summarizeFeedFilter(f) {
   if (f.currency) parts.push(`通货:${f.currency}`);
   if (f.min_divine && Number(f.min_divine) > 0) parts.push(`≥${f.min_divine}D`);
   if (f.sniper_only) parts.push('🎯仅狙击命中');
+  parts.push(...summarizeModRulesPart(f));
   const sortMap = {time_desc: '最新优先', time_asc: '最早优先', price_desc: '价格高→低', price_asc: '价格低→高'};
   if (f.sort && f.sort !== 'time_desc') parts.push(sortMap[f.sort] || f.sort);
   return parts.length ? parts.join(' · ') : '全部默认（最新优先）';
+}
+
+function applyAdvFilterFromObj(scope, f) {
+  const st = stateAdvFilter[scope];
+  st.slot = (f && f.slot) || '';
+  st.mod_mode = (f && f.mod_mode === 'or') ? 'or' : 'and';
+  const rules = (f && Array.isArray(f.mod_rules) && f.mod_rules.length)
+    ? f.mod_rules.map(r => ({text: r.text || '', min: r.min ?? '', kind: r.kind || ''}))
+    : [{text: '', min: '', kind: ''}];
+  st.mod_rules = rules;
+  st.mod_exclude = (f && f.mod_exclude) || '';
+  renderAdvFilterPanel(scope);
 }
 
 function applyFeedFilterObj(f, triggerLoad = true) {
@@ -3048,6 +3513,7 @@ function applyFeedFilterObj(f, triggerLoad = true) {
   setVal('feedSort', f.sort || 'time_desc');
   setVal('feedMinDiv', f.min_divine || '');
   stateFeedSniperOnly = !!f.sniper_only;
+  applyAdvFilterFromObj('feed', f);
   syncFeedControls();
   if (triggerLoad) loadFeed();
 }
@@ -3056,6 +3522,7 @@ function resetFeedFilters() {
   applyFeedFilterObj({
     q: '', group: '', owner: '', account: '', rarity: '', status: '',
     currency: '', sort: 'time_desc', min_divine: '', sniper_only: false,
+    slot: '', mod_mode: 'and', mod_rules: [], mod_exclude: '',
   }, true);
   showToast('已重置筛选条件');
 }
@@ -3113,6 +3580,10 @@ function getCurrentSoldFilterObj() {
     high_conf: !!stateSoldHighConf,
     fast_only: !!stateSoldFastOnly,
     include_relisted: !!stateSoldIncludeRelisted,
+    slot: stateAdvFilter.sold.slot || '',
+    mod_mode: stateAdvFilter.sold.mod_mode || 'and',
+    mod_rules: getCleanModRules('sold'),
+    mod_exclude: String(stateAdvFilter.sold.mod_exclude || '').trim(),
   };
 }
 
@@ -3129,6 +3600,7 @@ function summarizeSoldFilter(f) {
   if (f.high_conf) parts.push('🔥仅高置信直购');
   if (f.fast_only) parts.push('⚡仅2h内秒卖');
   if (f.include_relisted) parts.push('🔄含改价重挂');
+  parts.push(...summarizeModRulesPart(f));
   const sortMap = {sold_desc: '最新售出优先', duration_asc: '卖得最快优先', price_desc: '成交价最高优先'};
   if (f.sort && f.sort !== 'sold_desc') parts.push(sortMap[f.sort] || f.sort);
   return parts.length ? parts.join(' · ') : '全部默认（最新售出优先）';
@@ -3145,6 +3617,7 @@ function applySoldFilterObj(f, triggerLoad = true) {
   stateSoldHighConf = !!f.high_conf;
   stateSoldFastOnly = !!f.fast_only;
   stateSoldIncludeRelisted = !!f.include_relisted;
+  applyAdvFilterFromObj('sold', f);
   syncSoldControls();
   if (triggerLoad) loadSold();
 }
@@ -3153,6 +3626,7 @@ function resetSoldFilters() {
   applySoldFilterObj({
     q: '', group: '', account: '', sort: 'sold_desc',
     min_divine: '', high_conf: false, fast_only: false, include_relisted: false,
+    slot: '', mod_mode: 'and', mod_rules: [], mod_exclude: '',
   }, true);
   showToast('已重置成交榜筛选条件');
 }
