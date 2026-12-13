@@ -1327,7 +1327,7 @@ class Poe2MarketWatchPlugin(Star):
                     league=ctx.league,
                     query_id=query_id,
                     rates=ctx.rates,
-                    max_mods=max_mods,
+                    max_mods=24,
                     region=ctx.region,
                 )
             )

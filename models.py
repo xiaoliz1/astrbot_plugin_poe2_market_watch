@@ -323,7 +323,7 @@ def normalize_fetched_listing(
     league: str,
     query_id: str,
     rates: ExchangeRates,
-    max_mods: int = 4,
+    max_mods: int = 24,
     region: str = "international",
 ) -> dict[str, Any] | None:
     """Convert raw PoE2 ``/api/trade2/fetch`` entry into a compact serializable dict."""

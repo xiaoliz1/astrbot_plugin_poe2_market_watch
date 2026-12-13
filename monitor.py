@@ -1254,7 +1254,7 @@ class MarketMonitorEngine:
     ) -> None:
         """Refresh seen listings' prices and fire price-drop notifications when triggered."""
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        store_max_mods = 24
         min_drop_pct = self._int_cfg("price_drop_min_percent", 15, 1, 90)
         dropped_items: list[dict[str, Any]] = []
         newly_sold: list[dict[str, Any]] = []
@@ -1280,7 +1280,7 @@ class MarketMonitorEngine:
                     league=ctx.league,
                     query_id=query_id,
                     rates=ctx.rates,
-                    max_mods=max_mods,
+                    max_mods=store_max_mods,
                     region=ctx.region,
                 )
                 if norm is None:
@@ -1398,7 +1398,7 @@ class MarketMonitorEngine:
         total_count: int = 0,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        store_max_mods = 24
         async with self._state_lock:
             target = self.targets.get(target_key)
             if target is None:
@@ -1421,7 +1421,7 @@ class MarketMonitorEngine:
                         league=ctx.league,
                         query_id=query_id,
                         rates=ctx.rates,
-                        max_mods=max_mods,
+                        max_mods=store_max_mods,
                         region=ctx.region,
                     )
                 )
@@ -1452,7 +1452,7 @@ class MarketMonitorEngine:
         total_count: int = 0,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-        max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
+        store_max_mods = 24
         league = ctx.league
         rates = ctx.rates
         region = ctx.region
@@ -1489,7 +1489,7 @@ class MarketMonitorEngine:
                     league=league,
                     query_id=query_id,
                     rates=rates,
-                    max_mods=max_mods,
+                    max_mods=store_max_mods,
                     region=region,
                 )
                 if norm is None:

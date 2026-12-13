@@ -521,19 +521,19 @@ def translate_mod_entry(
     return cleaned_en
 
 
-def extract_item_mods(item: dict[str, Any], max_mods: int = 4) -> list[str]:
-    """Extract concise Simplified Chinese mod lines from a fetched PoE2 item."""
+def extract_item_mods(item: dict[str, Any], max_mods: int = 24) -> list[str]:
+    """Extract Simplified Chinese mod lines from a fetched PoE2 item (explicit/desecrated before runes)."""
     if max_mods <= 0:
         return []
 
     ordered_fields = (
         ("enchantMods", "附魔"),
-        ("fracturedMods", "破裂"),
-        ("runeMods", "符文"),
         ("implicitMods", "基底"),
+        ("fracturedMods", "破裂"),
         ("explicitMods", ""),
         ("desecratedMods", "亵渎"),
         ("craftedMods", "工艺"),
+        ("runeMods", "符文"),
     )
     results: list[str] = []
     seen_texts: set[str] = set()

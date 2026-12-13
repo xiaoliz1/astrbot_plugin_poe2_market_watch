@@ -1191,7 +1191,6 @@ class MarketAdminService:
             }
 
         temp_target = WatchTarget(account=account_name, group="商查")
-        max_mods = int(self.plugin._get_config("max_mods_per_item", 4) or 4)
         listings = []
         for entry in raw_entries:
             norm = normalize_fetched_listing(
@@ -1200,7 +1199,7 @@ class MarketAdminService:
                 league=ctx.league,
                 query_id=query_id,
                 rates=ctx.rates,
-                max_mods=max_mods,
+                max_mods=24,
                 region=ctx.region,
             )
             if norm is not None:
