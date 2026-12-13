@@ -103,6 +103,70 @@ def build_trade_search_url(
     )
 
 
+def build_item_trade_search_url(
+    league: str,
+    listing: dict[str, Any],
+    *,
+    account: str = "",
+    region: str = "international",
+) -> str:
+    """Build a direct PoE2 Trade2 ``?q=`` URL pinpointing one specific listing.
+
+    Filters by seller account + exact base ``type`` (+ unique ``name`` when Unique)
+    + exact ``ilvl`` (+ ``corrupted`` when corrupted), sorted newest-first, so
+    clicking the link lands directly on that item instead of the seller's full shop
+    (while staying resilient even if the seller slightly adjusts the price).
+    """
+    if not league or not isinstance(listing, dict):
+        return ""
+    seller = str(account or listing.get("account") or "").strip()
+    if not seller:
+        return ""
+
+    norm_region = normalize_region(region)
+    status_opt = "securable" if norm_region == "cn" else "any"
+    query_obj: dict[str, Any] = {
+        "status": {"option": status_opt},
+        "stats": [{"type": "and", "filters": []}],
+        "filters": {
+            "trade_filters": {
+                "disabled": False,
+                "filters": {
+                    "account": {"input": seller},
+                },
+            }
+        },
+    }
+
+    raw_type = str(listing.get("raw_type") or "").strip()
+    raw_name = str(listing.get("raw_name") or "").strip()
+    rarity = str(listing.get("rarity_zh") or "").strip()
+    if raw_type:
+        query_obj["type"] = raw_type
+    if rarity == "传奇" and raw_name:
+        query_obj["name"] = raw_name
+
+    misc_filters: dict[str, Any] = {}
+    ilvl = listing.get("ilvl")
+    if isinstance(ilvl, int) and ilvl > 0:
+        misc_filters["ilvl"] = {"min": ilvl, "max": ilvl}
+    if listing.get("corrupted") is True:
+        misc_filters["corrupted"] = {"option": "true"}
+    if misc_filters:
+        query_obj["filters"]["misc_filters"] = {
+            "disabled": False,
+            "filters": misc_filters,
+        }
+
+    payload = {
+        "query": query_obj,
+        "sort": {"indexed": "desc"},
+    }
+    base = server_http_base(norm_region)
+    q_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return f"{base}/trade2/search/poe2/{quote(league, safe='')}?q={quote(q_json, safe='')}"
+
+
 def build_account_search_payload(
     account_name: str, region: str = "international"
 ) -> dict[str, Any]:
@@ -115,6 +179,7 @@ def build_account_search_payload(
     return {
         "query": {
             "status": {"option": status_opt},
+            "stats": [{"type": "and", "filters": []}],
             "filters": {
                 "trade_filters": {
                     "disabled": False,

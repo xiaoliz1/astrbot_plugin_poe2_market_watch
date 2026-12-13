@@ -6,6 +6,7 @@ import copy
 import logging
 from typing import Any
 
+from .analytics import build_market_analytics, format_analytics_text_report
 from .localization import canonical_currency, parse_price_threshold
 from .models import (
     DEFAULT_GROUP,
@@ -20,6 +21,7 @@ from .models import (
 )
 from .poe2_client import (
     TradeApiError,
+    build_item_trade_search_url,
     build_trade_search_url,
     region_label,
     server_http_base,
@@ -678,6 +680,9 @@ class MarketAdminService:
                         str(enriched.get("query_id") or target.last_query_id),
                         region=reg,
                     )
+                    enriched["item_trade_url"] = build_item_trade_search_url(
+                        lg, enriched, account=target.account, region=reg
+                    )
                     items.append(enriched)
 
         if sort_mode == "time_asc":
@@ -835,6 +840,9 @@ class MarketAdminService:
                         str(enriched.get("query_id") or target.last_query_id),
                         region=reg,
                     )
+                    enriched["item_trade_url"] = build_item_trade_search_url(
+                        lg, enriched, account=target.account, region=reg
+                    )
                     items.append(enriched)
 
                     if s_status == "sold":
@@ -892,6 +900,32 @@ class MarketAdminService:
             },
         }
 
+    async def get_analytics(
+        self,
+        *,
+        group: str = "",
+        craftable_only: bool = True,
+        min_divine: float = 0.0,
+        top_n: int = 20,
+    ) -> dict[str, Any]:
+        """Aggregate monitored sellers' active & sold listings into crafting selection insights."""
+        await self.plugin._ensure_state_loaded()
+        rates = self.plugin._engine.current_rates
+        league = self.plugin._engine.current_league
+        async with self.plugin._state_lock:
+            targets = list(self.plugin._targets.values())
+            data = build_market_analytics(
+                targets,
+                rates=rates,
+                group=group,
+                craftable_only=craftable_only,
+                min_divine=min_divine,
+                top_n=top_n,
+            )
+        data["league"] = league
+        data["text_report"] = format_analytics_text_report(data, league=league)
+        return data
+
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
         await self.plugin._ensure_state_loaded()
         query = str(body.get("query", "") or "").strip()
@@ -944,6 +978,9 @@ class MarketAdminService:
             )
             if norm is not None:
                 norm["trade_url"] = trade_url
+                norm["item_trade_url"] = build_item_trade_search_url(
+                    ctx.league, norm, account=account_name, region=ctx.region
+                )
                 listings.append(norm)
 
         return {
@@ -1451,6 +1488,30 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         except Exception as exc:
             return _err(exc)
 
+    async def api_analytics():
+        try:
+            q = web_request.query
+            try:
+                top_n = int(q.get("top_n", "20") or 20)
+            except ValueError:
+                top_n = 20
+            try:
+                min_divine = float(q.get("min_divine", "0") or 0)
+            except ValueError:
+                min_divine = 0.0
+            craftable_raw = str(q.get("craftable_only", "1") or "1").strip().casefold()
+            craftable_only = craftable_raw not in {"0", "false", "no", "off"}
+            return _ok(
+                await service.get_analytics(
+                    group=str(q.get("group", "") or ""),
+                    craftable_only=craftable_only,
+                    min_divine=min_divine,
+                    top_n=top_n,
+                )
+            )
+        except Exception as exc:
+            return _err(exc)
+
     routes: list[tuple[str, Any, list[str], str]] = [
         (f"/{PLUGIN_NAME}/overview", api_overview, ["GET"], "PoE2 监控后台概览"),
         (f"/{PLUGIN_NAME}/refresh-league", api_refresh_league, ["POST"], "刷新 PoE2 当前赛季与汇率"),
@@ -1474,6 +1535,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
         (f"/{PLUGIN_NAME}/sniper", api_sniper_get, ["GET"], "获取关键词狙击列表"),
         (f"/{PLUGIN_NAME}/sniper/set", api_sniper_set, ["POST"], "保存关键词狙击列表"),
         (f"/{PLUGIN_NAME}/sold", api_sold, ["GET"], "获取疑似售出与爆款成交列表"),
+        (f"/{PLUGIN_NAME}/analytics", api_analytics, ["GET"], "获取热销底材与做装选品分析"),
     ]
 
     for route, handler, methods, desc in routes:

@@ -15,6 +15,7 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context, Star, register
 
 from .admin_api import MarketAdminService, register_astrbot_web_apis
+from .analytics import build_market_analytics, format_analytics_text_report
 from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import (
     format_recent_listings,
@@ -62,7 +63,7 @@ KV_SNIPER_KEYWORDS_KEY = "market_watch_sniper_keywords"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.12.1",
+    "1.13.0",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -1510,4 +1511,28 @@ class Poe2MarketWatchPlugin(Star):
                 chat_sub=chat_sub,
                 league_error=self._client.last_league_error,
             )
+        )
+
+    @filter.command("市集热销")
+    async def cmd_analytics(self, event: AstrMessageEvent, group: str = ""):
+        """根据当前监控实盘数据，汇总卖得最多、卖得最快的底材与高频词缀。"""
+        await self._ensure_state_loaded()
+        grp = str(group or "").strip()
+        async with self._state_lock:
+            targets = [copy.deepcopy(t) for t in self._targets.values()]
+        data = build_market_analytics(
+            targets,
+            rates=self._engine.current_rates,
+            group=grp,
+            craftable_only=True,
+            top_n=12,
+        )
+        s = data.get("summary") or {}
+        if s.get("total_listed", 0) == 0 and s.get("total_sold", 0) == 0:
+            yield event.plain_result(
+                "📊 暂无可用于选品分析的实盘数据（请先添加监控目标并等待后台完成 1-2 轮采集）。"
+            )
+            return
+        yield event.plain_result(
+            format_analytics_text_report(data, league=self._engine.current_league)
         )

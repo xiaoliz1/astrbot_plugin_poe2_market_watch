@@ -284,6 +284,28 @@
   }
   .sold-kpi .k { font-size: 11.5px; color: var(--muted); }
   .sold-kpi .v { font-size: 19px; font-weight: 700; margin-top: 2px; color: var(--green); }
+  .cat-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 10px; margin-bottom: 16px;
+  }
+  .cat-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .cat-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .cat-title { font-size: 14px; font-weight: 700; color: var(--gold-bright); }
+  .cat-bar-bg { height: 6px; background: #1d2436; border-radius: 999px; overflow: hidden; }
+  .cat-bar-fill { height: 100%; background: linear-gradient(90deg, var(--green), var(--gold-bright)); border-radius: 999px; }
+  .ana-split { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 16px; }
+  .mod-chip-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 6px; font-size: 12px; cursor: pointer;
+    background: #1a2133; border: 1px solid #2b3652; color: #dbe6ff;
+    transition: all 0.15s;
+  }
+  .mod-chip-btn:hover { border-color: var(--gold); color: var(--gold-bright); }
+  .mod-chip-btn.desec { border-color: rgba(61,220,151,0.45); color: #8af3c5; background: rgba(61,220,151,0.08); }
+  @media (max-width: 960px) { .ana-split { grid-template-columns: 1fr; } }
   .sniper-banner {
     margin: 0 0 8px; padding: 5px 9px; border-radius: 7px;
     background: rgba(255,107,107,0.14); border: 1px solid rgba(255,209,102,0.45);
@@ -421,6 +443,7 @@
   <div class="tabs">
     <button class="tab-btn active" data-tab="feed">🔥 实时上架流</button>
     <button class="tab-btn" data-tab="sold" id="tabBtnSold">💰 疑似成交榜</button>
+    <button class="tab-btn" data-tab="analytics" id="tabBtnAnalytics">📊 热销选品分析</button>
     <button class="tab-btn" data-tab="targets">👀 监控名单</button>
     <button class="tab-btn" data-tab="lookup">🔎 快捷商查</button>
     <button class="tab-btn" data-tab="subs">💬 QQ 群订阅</button>
@@ -517,6 +540,68 @@
       <div class="sort-meta" id="soldCountMeta">共 0 件</div>
     </div>
     <div class="feed-grid" id="soldGrid"></div>
+  </div>
+
+  <!-- Tab 1.8: Live Market Selection & Crafting Analytics -->
+  <div class="tab-pane" id="pane-analytics">
+    <div class="toolbar">
+      <select id="anaGroup" onchange="loadAnalytics()"><option value="">全部分组</option></select>
+      <input class="input" id="anaMinDiv" type="number" min="0" step="1" placeholder="最低神圣石(如1)" style="width:145px" oninput="debouncedLoadAnalytics()" title="过滤低价散货，例如填 1 只分析 ≥1D 的做装品">
+      <button class="sort-chip active" id="achip-craft" onclick="toggleAnaCraftable()">🔨 仅看可做装稀有品（排除传奇/通货）</button>
+      <button class="btn" onclick="loadAnalytics()">🔄 重新统计</button>
+      <button class="btn primary" onclick="copyAnalyticsReport()">📋 复制实盘选品报告</button>
+    </div>
+    <div class="sold-kpis">
+      <div class="sold-kpi"><div class="k">📦 样本当前在售</div><div class="v" id="anaKpiListed" style="color:var(--blue)">0 件</div></div>
+      <div class="sold-kpi"><div class="k">💰 样本疑似成交</div><div class="v" id="anaKpiSold">0 件</div></div>
+      <div class="sold-kpi"><div class="k">⚡ 2小时内极速秒卖</div><div class="v" id="anaKpiFast" style="color:var(--gold-bright)">0 件</div></div>
+      <div class="sold-kpi"><div class="k">📈 样本整体动销率</div><div class="v" id="anaKpiRate" style="color:var(--cyan)">0%</div></div>
+      <div class="sold-kpi"><div class="k">⏱ 平均售出耗时</div><div class="v" id="anaKpiDur" style="color:var(--text)">-</div></div>
+    </div>
+
+    <div class="panel" style="padding:14px 16px">
+      <h3 style="margin-bottom:10px">🏷 品类销量 &amp; 动销排行（基于本插件监控的实盘数据）</h3>
+      <div class="cat-grid" id="anaCategories"></div>
+    </div>
+
+    <div class="section-card mine">
+      <div class="section-head">
+        <div class="section-title">
+          <span>💎 热销底材做装选品榜（含高频词缀与动销率）</span>
+        </div>
+        <div class="sort-chips">
+          <button class="sort-chip active" id="arank-sold" onclick="setAnaRankMode('sold')">💰 卖得最多底材</button>
+          <button class="sort-chip" id="arank-fast" onclick="setAnaRankMode('fast')">⚡ 卖得最快底材</button>
+          <button class="sort-chip" id="arank-listed" onclick="setAnaRankMode('listed')">📦 上架最多底材</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:20%">底材 / 品类 / 物等</th>
+              <th style="width:14%">销量 / 上架 / 动销</th>
+              <th style="width:12%">成交均价 / 最高</th>
+              <th style="width:11%">均耗时 / 最快</th>
+              <th style="width:27%">高频核心词缀（抄作业参考）</th>
+              <th style="width:16%">主做大佬 &amp; 实盘钻取</th>
+            </tr>
+          </thead>
+          <tbody id="anaBasesBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="ana-split">
+      <div class="panel" style="margin-bottom:0">
+        <h3>🔥 成交高频词缀 Top 20（点击直接搜实盘成交）</h3>
+        <div id="anaHotMods" style="display:flex;flex-wrap:wrap;gap:7px"></div>
+      </div>
+      <div class="panel" style="margin-bottom:0">
+        <h3>🏆 实盘最能卖货的做装大佬</h3>
+        <div id="anaTopCrafters"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Tab 2: Targets -->
@@ -906,6 +991,9 @@ let stateFeedSniperOnly = false;
 let stateSoldHighConf = false;
 let stateSoldFastOnly = false;
 let stateSoldIncludeRelisted = false;
+let stateAnaCraftableOnly = true;
+let stateAnaRankMode = 'sold';
+let stateAnalyticsData = null;
 let stateSniperKeywords = [];
 let lastFilteredTargets = [];
 let selectedTargetKeys = new Set();
@@ -1090,7 +1178,11 @@ function renderItemCard(it, showSeller = true) {
   const sellerHtml = showSeller
     ? `<span${specTitle}>👤 ${esc(it.display_seller || it.account || '')} ${it.group ? `<span class="pill" style="padding:1px 7px;font-size:11px">${esc(it.group)}</span>` : ''}${channelLinkHtml(it.twitch_url)}</span>`
     : `<span>${esc(it.method || '市集上架')}</span>`;
-  const linkHtml = it.trade_url ? `<a href="${esc(it.trade_url)}" target="_blank" rel="noopener">市集直达 ↗</a>` : '';
+  const itemUrl = it.item_trade_url || '';
+  const shopUrl = it.trade_url || '';
+  const linkHtml = itemUrl
+    ? `<span style="display:inline-flex;gap:10px;align-items:center"><a href="${esc(itemUrl)}" target="_blank" rel="noopener noreferrer" title="按卖家+底材+物等精准搜索这件物品">🎯 精准直达 ↗</a>${shopUrl ? `<a href="${esc(shopUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--muted)" title="查看该主播全部在售物品">店铺 ↗</a>` : ''}</span>`
+    : (shopUrl ? `<a href="${esc(shopUrl)}" target="_blank" rel="noopener noreferrer">市集直达 ↗</a>` : '');
   const sniperHtml = sniperHits.length
     ? `<div class="sniper-banner">🎯 狙击命中：${sniperHits.map(h => `<span class="pill sniper" style="padding:1px 7px;font-size:11px">${esc(h)}</span>`).join('')}</div>`
     : '';
@@ -1211,7 +1303,7 @@ async function loadOverview() {
   document.getElementById('systemDetails').innerHTML = sysRows
     .map(([k, v]) => `<div class="kv-row"><span>${k}</span><span>${v}</span></div>`).join('');
 
-  ['feedGroup', 'soldGroup', 'targetGroupFilter'].forEach(selId => {
+  ['feedGroup', 'soldGroup', 'anaGroup', 'targetGroupFilter'].forEach(selId => {
     const sel = document.getElementById(selId);
     if (!sel) return;
     const prev = sel.value;
@@ -1905,6 +1997,209 @@ async function loadSold() {
   grid.innerHTML = items.map(it => renderItemCard(it, true)).join('');
 }
 
+function switchTab(tabName) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + tabName));
+}
+
+function drillToSold(queryText, accountKey = '') {
+  if (document.getElementById('soldSearch')) document.getElementById('soldSearch').value = queryText || '';
+  if (document.getElementById('soldAccount')) document.getElementById('soldAccount').value = accountKey || '';
+  switchTab('sold');
+  loadSold();
+}
+
+function drillToFeed(queryText, accountKey = '') {
+  if (document.getElementById('feedSearch')) document.getElementById('feedSearch').value = queryText || '';
+  if (document.getElementById('feedAccount')) document.getElementById('feedAccount').value = accountKey || '';
+  switchTab('feed');
+  loadFeed();
+}
+
+let _anaDebounceTimer = null;
+function debouncedLoadAnalytics() {
+  clearTimeout(_anaDebounceTimer);
+  _anaDebounceTimer = setTimeout(() => loadAnalytics(), 250);
+}
+
+function toggleAnaCraftable() {
+  stateAnaCraftableOnly = !stateAnaCraftableOnly;
+  const el = document.getElementById('achip-craft');
+  if (el) el.classList.toggle('active', stateAnaCraftableOnly);
+  loadAnalytics();
+}
+
+function setAnaRankMode(mode) {
+  stateAnaRankMode = mode || 'sold';
+  ['sold', 'fast', 'listed'].forEach(k => {
+    const el = document.getElementById('arank-' + k);
+    if (el) el.classList.toggle('active', stateAnaRankMode === k);
+  });
+  renderAnalyticsTables();
+}
+
+async function copyAnalyticsReport() {
+  const txt = stateAnalyticsData && stateAnalyticsData.text_report ? stateAnalyticsData.text_report : '';
+  if (!txt) return showToast('暂无可复制的实盘选品报告');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast('已复制实盘选品分析报告到剪贴板');
+  } catch (_) {
+    showToast('复制受限，请重试或在 QQ 发送 /市集热销 获取报告');
+  }
+}
+
+function renderAnalyticsTables() {
+  const d = stateAnalyticsData;
+  const tbody = document.getElementById('anaBasesBody');
+  if (!tbody) return;
+  if (!d) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">正在统计实盘数据…</td></tr>';
+    return;
+  }
+  const rows = stateAnaRankMode === 'fast'
+    ? (d.fastest_bases || [])
+    : (stateAnaRankMode === 'listed' ? (d.top_listed_bases || []) : (d.top_sold_bases || []));
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">当前筛选条件下暂无足够底材样本（可放宽最低神圣石门槛或取消仅看稀有品）。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map(b => {
+    const searchKw = String(b.label || '').split(' (')[0].trim();
+    const avgSold = b.avg_sold_divine !== null && b.avg_sold_divine !== undefined
+      ? `均 <strong>${esc(b.avg_sold_divine)}D</strong>`
+      : (b.avg_listed_divine !== null && b.avg_listed_divine !== undefined ? `挂均 ${esc(b.avg_listed_divine)}D` : '-');
+    const maxD = b.max_divine ? `<div style="font-size:11.5px;color:var(--muted)">最高 ${esc(b.max_divine)}D</div>` : '';
+    const modsHtml = (b.top_mods || []).length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:4px">${b.top_mods.slice(0, 4).map(m => `<span class="sub-tag" style="${m.includes('[亵渎]') ? 'color:#8af3c5;border-color:rgba(61,220,151,0.4)' : ''}">${esc(m)}</span>`).join('')}</div>`
+      : '<span style="color:var(--muted)">—</span>';
+    const sellersTxt = (b.top_sellers || []).join('、') || '-';
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:700;color:var(--text)">${esc(b.label)}</div>
+          <div style="margin-top:3px;display:flex;gap:5px;flex-wrap:wrap">
+            <span class="pill" style="padding:1px 7px;font-size:11px">${esc(b.category)}</span>
+            ${b.common_ilvl ? `<span class="sub-tag">常见物等 ${esc(b.common_ilvl)}</span>` : ''}
+          </div>
+        </td>
+        <td>
+          <div style="font-weight:700;color:var(--green)">售 ${b.sold_count}${b.fast_sold_count > 0 ? ` <span style="color:var(--gold-bright)">(⚡${b.fast_sold_count})</span>` : ''} / <span style="color:var(--blue)">挂 ${b.listed_count}</span></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:2px">动销率 ${b.sell_through_pct}%</div>
+        </td>
+        <td>
+          <div style="color:var(--gold-bright)">${avgSold}</div>
+          ${maxD}
+        </td>
+        <td>
+          <div>${esc(b.avg_duration_text || '-')}</div>
+          ${b.min_duration_text && b.min_duration_text !== '-' ? `<div style="font-size:11.5px;color:var(--cyan)">最快 ${esc(b.min_duration_text)}</div>` : ''}
+        </td>
+        <td>${modsHtml}</td>
+        <td>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:5px">${esc(sellersTxt)}</div>
+          <div class="actions">
+            ${b.sold_count > 0 ? `<button class="btn sm" data-q="${esc(searchKw)}" onclick="drillToSold(this.dataset.q)">看成交</button>` : ''}
+            ${b.listed_count > 0 ? `<button class="btn sm" data-q="${esc(searchKw)}" onclick="drillToFeed(this.dataset.q)">看在售</button>` : ''}
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+async function loadAnalytics() {
+  const params = {};
+  const g = document.getElementById('anaGroup') ? document.getElementById('anaGroup').value : '';
+  const minDiv = document.getElementById('anaMinDiv') ? document.getElementById('anaMinDiv').value.trim() : '';
+  if (g) params.group = g;
+  if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
+  params.craftable_only = stateAnaCraftableOnly ? '1' : '0';
+
+  const d = await apiGet('analytics', params);
+  stateAnalyticsData = d || null;
+  const s = (d && d.summary) ? d.summary : {};
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('anaKpiListed', `${s.total_listed || 0} 件`);
+  setTxt('anaKpiSold', `${s.total_sold || 0} 件`);
+  setTxt('anaKpiFast', `${s.total_fast_sold || 0} 件`);
+  setTxt('anaKpiRate', `${s.sell_through_pct || 0}%`);
+  setTxt('anaKpiDur', s.avg_duration_text || '-');
+
+  const catEl = document.getElementById('anaCategories');
+  const cats = (d && d.categories) ? d.categories : [];
+  if (catEl) {
+    if (!cats.length) {
+      catEl.innerHTML = '<div class="empty" style="grid-column:1/-1;padding:20px">暂无实盘样本数据，等待后台采集 1-2 轮即可自动汇总。</div>';
+    } else {
+      catEl.innerHTML = cats.slice(0, 12).map(c => {
+        const avgPrice = c.avg_sold_divine !== null && c.avg_sold_divine !== undefined
+          ? `售均 ${c.avg_sold_divine}D`
+          : (c.avg_listed_divine !== null && c.avg_listed_divine !== undefined ? `挂均 ${c.avg_listed_divine}D` : '未标价');
+        return `
+          <div class="cat-card">
+            <div class="cat-head">
+              <span class="cat-title">${esc(c.label)}</span>
+              <span class="pill green" style="padding:1px 7px;font-size:11px">动销 ${c.sell_through_pct}%</span>
+            </div>
+            <div style="font-size:12.5px;display:flex;justify-content:space-between;color:var(--text)">
+              <span>售 <strong style="color:var(--green)">${c.sold_count}</strong>${c.fast_sold_count > 0 ? ` (⚡${c.fast_sold_count})` : ''} · 挂 <strong style="color:var(--blue)">${c.listed_count}</strong></span>
+              <span style="color:var(--gold-bright)">${esc(avgPrice)}</span>
+            </div>
+            <div class="cat-bar-bg"><div class="cat-bar-fill" style="width:${Math.min(100, Math.max(4, c.sell_through_pct))}%"></div></div>
+            <div style="font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between">
+              <span>均耗时：${esc(c.avg_duration_text || '-')}</span>
+              <span>${esc((c.top_sellers || []).slice(0, 2).join(' / '))}</span>
+            </div>
+          </div>`;
+      }).join('');
+    }
+  }
+
+  renderAnalyticsTables();
+
+  const modsEl = document.getElementById('anaHotMods');
+  const hotMods = (d && d.hot_mods) ? d.hot_mods : [];
+  if (modsEl) {
+    modsEl.innerHTML = hotMods.length
+      ? hotMods.map(m => {
+          const isDesec = String(m.mod || '').includes('[亵渎]');
+          const cleanSearch = String(m.mod || '').replace(/^\[[^\]]+\]\s*/, '').split('#')[0].trim();
+          return `<button class="mod-chip-btn${isDesec ? ' desec' : ''}" data-q="${esc(cleanSearch)}" onclick="drillToSold(this.dataset.q)" title="点击去疑似成交榜搜索包含此词缀的装备"><span>${esc(m.mod)}</span><span style="color:var(--gold-bright);font-weight:700">售${m.sold_hits}${m.fast_hits > 0 ? `/⚡${m.fast_hits}` : ''}</span></button>`;
+        }).join('')
+      : '<div style="color:var(--muted);font-size:13px">暂无词缀统计</div>';
+  }
+
+  const craftEl = document.getElementById('anaTopCrafters');
+  const crafters = (d && d.top_crafters) ? d.top_crafters : [];
+  if (craftEl) {
+    craftEl.innerHTML = crafters.length
+      ? crafters.slice(0, 10).map((c, idx) => `
+          <div class="kv-row" style="align-items:center">
+            <div>
+              <div style="font-weight:700;color:var(--text)">${idx + 1}. ${esc(c.alias)} <span class="pill" style="padding:0 6px;font-size:11px">${esc(c.group)}</span></div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px">主卖：${esc((c.top_cats || []).join('、') || '-')} · ${esc((c.top_bases || []).slice(0, 2).join(' / '))}</div>
+            </div>
+            <div style="text-align:right;flex-shrink:0">
+              <div style="color:var(--green);font-weight:700">售 ${c.sold_count}${c.fast_sold_count > 0 ? ` (⚡${c.fast_sold_count})` : ''} · 挂 ${c.listed_count}</div>
+              <div style="font-size:11.5px;color:var(--gold-bright)">${c.avg_sold_divine ? `均 ${c.avg_sold_divine}D` : ''} <a href="javascript:void(0)" data-ak="${esc(c.key)}" onclick="drillToSold('', this.dataset.ak)">看TA成交↗</a></div>
+            </div>
+          </div>`).join('')
+      : '<div style="color:var(--muted);font-size:13px">暂无做装大佬成交统计</div>';
+  }
+}
+
 function toggleOwnerNameField() {
   const isAdmin = document.getElementById('tmOwnerAdmin').value === 'true';
   const input = document.getElementById('tmOwnerName');
@@ -2333,7 +2628,7 @@ async function refreshLeagueNow() {
 
 async function refreshAll() {
   try {
-    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSold(), loadSubscriptions(), loadSessions()]);
+    await Promise.all([loadOverview(), loadTargets(), loadFeed(), loadSold(), loadAnalytics(), loadSubscriptions(), loadSessions()]);
   } catch (e) {
     if (e.message !== '需要登录') showToast('刷新异常：' + e.message);
   }

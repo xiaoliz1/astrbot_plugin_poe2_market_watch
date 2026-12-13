@@ -134,6 +134,7 @@ class MarketWatchWebServer:
 
         app.router.add_get("/api/feed", self.handle_feed)
         app.router.add_get("/api/sold", self.handle_sold)
+        app.router.add_get("/api/analytics", self.handle_analytics)
         app.router.add_post("/api/lookup", self.handle_lookup)
         app.router.add_get("/api/sniper", self.handle_get_sniper)
         app.router.add_post("/api/sniper/set", self.handle_set_sniper)
@@ -357,6 +358,26 @@ class MarketWatchWebServer:
                 min_divine=min_divine,
                 sort=request.query.get("sort", "sold_desc"),
                 limit=limit,
+            )
+        )
+
+    async def handle_analytics(self, request: web.Request) -> web.Response:
+        try:
+            top_n = int(request.query.get("top_n", "20") or 20)
+        except ValueError:
+            top_n = 20
+        try:
+            min_divine = float(request.query.get("min_divine", "0") or 0)
+        except ValueError:
+            min_divine = 0.0
+        craftable_raw = str(request.query.get("craftable_only", "1") or "1").strip().casefold()
+        craftable_only = craftable_raw not in {"0", "false", "no", "off"}
+        return self._ok(
+            await self.service.get_analytics(
+                group=request.query.get("group", ""),
+                craftable_only=craftable_only,
+                min_divine=min_divine,
+                top_n=top_n,
             )
         )
 
