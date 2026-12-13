@@ -70,6 +70,7 @@ class WatchTarget:
     last_error: str | None = None
     total_notified: int = 0
     total_sold: int = 0
+    market_total: int = 0
     empty_streak: int = 0
 
     @property
@@ -98,6 +99,7 @@ class WatchTarget:
         self.last_query_id = ""
         self.last_error = None
         self.total_sold = 0
+        self.market_total = 0
         self.empty_streak = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,6 +130,7 @@ class WatchTarget:
             "last_error": self.last_error,
             "total_notified": int(self.total_notified or 0),
             "total_sold": int(self.total_sold or 0),
+            "market_total": int(self.market_total or 0),
             "empty_streak": int(self.empty_streak or 0),
         }
 
@@ -212,6 +215,7 @@ class WatchTarget:
             last_error=str(payload["last_error"]) if payload.get("last_error") else None,
             total_notified=int(payload.get("total_notified", 0) or 0),
             total_sold=max(0, int(payload.get("total_sold", 0) or 0)),
+            market_total=max(0, int(payload.get("market_total", 0) or 0)),
             empty_streak=max(0, int(payload.get("empty_streak", 0) or 0)),
         )
 

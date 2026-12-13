@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astrbot_plugin_poe2_market_watch.admin_api import MarketAdminService
 from astrbot_plugin_poe2_market_watch.analytics import (
     build_market_analytics,
+    build_seller_volume_ranking,
     format_analytics_text_report,
+    format_seller_ranking_text,
     infer_item_category,
     normalize_mod_template,
 )
@@ -22,6 +24,7 @@ from astrbot_plugin_poe2_market_watch.poe2_client import (
     build_account_search_payload,
     build_item_trade_search_url,
 )
+from astrbot_plugin_poe2_market_watch.streamer_profiles import build_poeninja_profile_url
 
 
 class AnalyticsTests(unittest.TestCase):
@@ -246,6 +249,61 @@ class AnalyticsTests(unittest.TestCase):
             uq_data["query"]["filters"]["misc_filters"]["filters"]["corrupted"],
             {"option": "true"},
         )
+
+    def test_seller_volume_ranking_and_poeninja_profile_url(self):
+        self.assertEqual(
+            build_poeninja_profile_url("Belton#3929"),
+            "https://poe.ninja/poe2/profile/Belton-3929",
+        )
+        self.assertEqual(build_poeninja_profile_url("锦鲤#2050", region="cn"), "")
+
+        t_high = WatchTarget(
+            account="Belton#3929",
+            alias="Belton",
+            group="做装大佬",
+            market_total=45,
+            total_sold=3,
+            recent_listings=[
+                {"id": "1", "item_name": "弓", "raw_type": "Obliterator Bow", "price_amount": 10.0, "price_currency": "divine"},
+                {"id": "2", "item_name": "宝钻", "raw_type": "Diamond", "price_amount": 1.0, "price_currency": "mirror"},
+                {"id": "3", "item_name": "戒", "raw_type": "Breach Ring", "price_amount": 10.0, "price_currency": "exalted"},
+            ],
+            sold_listings=[
+                {"id": "s1", "item_name": "弓", "raw_type": "Obliterator Bow", "price_amount": 15.0, "price_currency": "divine", "sale_status": "sold"},
+            ],
+        )
+        t_low = WatchTarget(
+            account="CheapGuy#1111",
+            alias="CheapGuy",
+            group="默认分组",
+            market_total=12,
+            recent_listings=[
+                {"id": "c1", "item_name": "戒", "raw_type": "Gold Ring", "price_amount": 5.0, "price_currency": "exalted"},
+            ],
+        )
+        # market_total persists through to_dict/from_dict
+        restored = WatchTarget.from_dict(t_high.to_dict())
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.market_total, 45)
+
+        rows = build_seller_volume_ranking(
+            [t_low, t_high],
+            rates=ExchangeRates(divine_in_exalted=900.0),
+            price_threshold_divine=1.0,
+        )
+        # Belton has 2 items >= 1D (10D + 1 Mirror), CheapGuy has 0
+        self.assertEqual(rows[0]["alias"], "Belton")
+        self.assertEqual(rows[0]["market_total"], 45)
+        self.assertEqual(rows[0]["cached_listed"], 3)
+        self.assertEqual(rows[0]["listed_high_count"], 2)
+        self.assertEqual(rows[0]["sold_high_count"], 1)
+        self.assertEqual(rows[0]["ninja_url"], "https://poe.ninja/poe2/profile/Belton-3929")
+        self.assertEqual(rows[1]["listed_high_count"], 0)
+
+        txt = format_seller_ranking_text(rows, threshold_div=1.0, league="Conquerors of Wraeclast")
+        self.assertIn("Belton", txt)
+        self.assertIn("总挂45", txt)
+        self.assertIn("≥1D: 2件", txt)
 
 
 if __name__ == "__main__":

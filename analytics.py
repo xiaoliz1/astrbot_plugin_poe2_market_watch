@@ -8,6 +8,7 @@ from typing import Any
 
 from .localization import ExchangeRates, canonical_currency
 from .models import WatchTarget, format_duration_zh
+from .streamer_profiles import build_poeninja_profile_url, lookup_streamer_profile
 
 # Order matters: more specific terms before generic terms.
 _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
@@ -124,6 +125,197 @@ def _listing_divine(item: dict[str, Any], rates: ExchangeRates | None) -> float 
     return None
 
 
+def listing_meets_divine_threshold(
+    item: dict[str, Any], min_divine: float, rates: ExchangeRates | None
+) -> bool:
+    """Return True if a listing is priced >= ``min_divine`` Divine (including Mirror listings)."""
+    if min_divine <= 0:
+        return True
+    cur = canonical_currency(str(item.get("price_currency") or ""))
+    amt = item.get("price_amount")
+    if cur == "mirror":
+        try:
+            return float(amt or 0) > 0
+        except (TypeError, ValueError):
+            return False
+    div_val = _listing_divine(item, rates)
+    if div_val is not None:
+        return div_val >= min_divine
+    return False
+
+
+def build_seller_volume_ranking(
+    targets: list[WatchTarget],
+    *,
+    rates: ExchangeRates | None = None,
+    group: str = "",
+    price_threshold_divine: float = 1.0,
+    craftable_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Build per-streamer ranking of total listed, >=ND high-value listed, and sold counts."""
+    group_filter = str(group or "").strip().casefold()
+    thresh = max(0.0, float(price_threshold_divine or 1.0))
+    rows: list[dict[str, Any]] = []
+
+    for target in targets:
+        if group_filter and target.group.casefold() != group_filter:
+            continue
+
+        active_all = [x for x in target.recent_listings if isinstance(x, dict)]
+        sold_all = [
+            x
+            for x in target.sold_listings
+            if isinstance(x, dict) and x.get("sale_status") == "sold"
+        ]
+        if craftable_only:
+            active_items = [
+                x for x in active_all if str(x.get("rarity_zh") or "") not in {"传奇", "通货", "宝石"}
+            ]
+            sold_items = [
+                x for x in sold_all if str(x.get("rarity_zh") or "") not in {"传奇", "通货", "宝石"}
+            ]
+        else:
+            active_items = active_all
+            sold_items = sold_all
+
+        listed_high = 0
+        listed_ge_1d = 0
+        listed_ge_5d = 0
+        listed_divs: list[float] = []
+        cats: Counter[str] = Counter()
+        bases: Counter[str] = Counter()
+
+        for it in active_items:
+            if listing_meets_divine_threshold(it, thresh, rates):
+                listed_high += 1
+            if listing_meets_divine_threshold(it, 1.0, rates):
+                listed_ge_1d += 1
+            if listing_meets_divine_threshold(it, 5.0, rates):
+                listed_ge_5d += 1
+            dv = _listing_divine(it, rates)
+            if dv is not None:
+                listed_divs.append(dv)
+            cats[infer_item_category(it)] += 1
+            _, bl = extract_item_base_label(it)
+            bases[bl] += 1
+
+        sold_high = 0
+        sold_ge_1d = 0
+        fast_sold = 0
+        sold_divs: list[float] = []
+        for it in sold_items:
+            if listing_meets_divine_threshold(it, thresh, rates):
+                sold_high += 1
+            if listing_meets_divine_threshold(it, 1.0, rates):
+                sold_ge_1d += 1
+            dur = it.get("duration_seconds")
+            if isinstance(dur, int) and dur <= 7200:
+                fast_sold += 1
+            dv = _listing_divine(it, rates)
+            if dv is not None:
+                sold_divs.append(dv)
+            cats[infer_item_category(it)] += 1
+            _, bl = extract_item_base_label(it)
+            bases[bl] += 1
+
+        cached_listed = len(active_items)
+        market_total = (
+            max(int(target.market_total or 0), len(active_all))
+            if not craftable_only
+            else cached_listed
+        )
+        high_pct = round((listed_high / cached_listed) * 100.0, 1) if cached_listed > 0 else 0.0
+        default_twitch, default_specialty = lookup_streamer_profile(
+            target.account, target.alias
+        )
+        rows.append(
+            {
+                "key": target.key,
+                "account": target.account,
+                "alias": target.alias or target.account,
+                "display_name": target.display_name,
+                "group": target.group,
+                "enabled": bool(target.enabled),
+                "twitch_url": target.twitch_url or default_twitch,
+                "ninja_url": build_poeninja_profile_url(target.account),
+                "specialty": target.specialty or default_specialty,
+                "market_total": market_total,
+                "cached_listed": cached_listed,
+                "listed_high_count": listed_high,
+                "listed_high_pct": high_pct,
+                "listed_ge_1d": listed_ge_1d,
+                "listed_ge_5d": listed_ge_5d,
+                "sold_cached": len(sold_items),
+                "sold_total": int(target.total_sold or 0) if not craftable_only else len(sold_items),
+                "sold_high_count": sold_high,
+                "sold_ge_1d": sold_ge_1d,
+                "fast_sold_count": fast_sold,
+                "avg_listed_divine": round(sum(listed_divs) / len(listed_divs), 2)
+                if listed_divs
+                else None,
+                "max_listed_divine": round(max(listed_divs), 2) if listed_divs else None,
+                "avg_sold_divine": round(sum(sold_divs) / len(sold_divs), 2)
+                if sold_divs
+                else None,
+                "top_cats": [k for k, _ in cats.most_common(3)],
+                "top_bases": [k for k, _ in bases.most_common(2)],
+            }
+        )
+
+    rows.sort(
+        key=lambda x: (
+            x["listed_high_count"],
+            x["sold_high_count"],
+            x["market_total"],
+            x["cached_listed"],
+        ),
+        reverse=True,
+    )
+    return rows
+
+
+def format_seller_ranking_text(
+    rows: list[dict[str, Any]],
+    *,
+    threshold_div: float = 1.0,
+    league: str = "",
+    limit: int = 20,
+) -> str:
+    """Format per-streamer listed count & >=ND high-value count for QQ / clipboard."""
+    t_lbl = f"{threshold_div:g}D"
+    active_rows = [
+        r for r in rows if r.get("market_total", 0) > 0 or r.get("sold_total", 0) > 0
+    ]
+    total_high = sum(int(r.get("listed_high_count", 0)) for r in active_rows)
+    total_cached = sum(int(r.get("cached_listed", 0)) for r in active_rows)
+    total_mkt = sum(int(r.get("market_total", 0)) for r in active_rows)
+
+    lines = [
+        f"💎 PoE2 主播上架与 ≥{t_lbl} 高价货排行{f'（{league}）' if league else ''}",
+        f"有货主播 {len(active_rows)}/{len(rows)} 人｜市集总在售 {total_mkt} 件｜缓存 {total_cached} 件中 ≥{t_lbl} 共 {total_high} 件",
+    ]
+    if not active_rows:
+        lines.append("当前暂无在售或成交数据。")
+        return "\n".join(lines)
+
+    for idx, r in enumerate(active_rows[:limit], 1):
+        mkt = r["market_total"]
+        cached = r["cached_listed"]
+        mkt_part = f"总挂{mkt}(缓存{cached})" if mkt > cached else f"挂{cached}"
+        hi = r["listed_high_count"]
+        pct = f"{r['listed_high_pct']}%" if cached > 0 else "0%"
+        max_p = f"｜最高{r['max_listed_divine']}D" if r.get("max_listed_divine") else ""
+        sold_p = (
+            f"｜已售{r['sold_total']}(≥{t_lbl}:{r['sold_high_count']})"
+            if r.get("sold_total", 0) > 0
+            else ""
+        )
+        lines.append(
+            f"{idx}. {r['alias']} [{r['group']}]：{mkt_part}｜≥{t_lbl}: {hi}件({pct}){max_p}{sold_p}"
+        )
+    return "\n".join(lines)
+
+
 def build_market_analytics(
     targets: list[WatchTarget],
     *,
@@ -131,6 +323,7 @@ def build_market_analytics(
     group: str = "",
     craftable_only: bool = True,
     min_divine: float = 0.0,
+    price_threshold_divine: float = 1.0,
     top_n: int = 20,
 ) -> dict[str, Any]:
     """Aggregate all monitored targets' active & sold listings into actionable crafting stats."""
@@ -173,7 +366,7 @@ def build_market_analytics(
         rarity = str(item.get("rarity_zh") or "").strip()
         if craftable_only and rarity in {"传奇", "通货", "宝石"}:
             return False
-        if min_div > 0 and (div_val is None or div_val < min_div):
+        if min_div > 0 and not listing_meets_divine_threshold(item, min_div, rates):
             return False
         return True
 
@@ -450,6 +643,13 @@ def build_market_analytics(
         if all_sold_durations
         else None
     )
+    seller_rankings = build_seller_volume_ranking(
+        targets,
+        rates=rates,
+        group=group,
+        price_threshold_divine=price_threshold_divine,
+        craftable_only=False,
+    )
     return {
         "summary": {
             "total_listed": total_listed,
@@ -464,6 +664,9 @@ def build_market_analytics(
             else "-",
             "unique_bases": len(base_buckets),
             "craftable_only": craftable_only,
+            "price_threshold_divine": max(0.0, float(price_threshold_divine or 1.0)),
+            "total_listed_high": sum(int(r["listed_high_count"]) for r in seller_rankings),
+            "total_market_listings": sum(int(r["market_total"]) for r in seller_rankings),
         },
         "categories": categories,
         "top_sold_bases": bases_by_sold,
@@ -471,6 +674,7 @@ def build_market_analytics(
         "fastest_bases": bases_by_speed,
         "hot_mods": hot_mods,
         "top_crafters": crafters[:15],
+        "seller_rankings": seller_rankings,
     }
 
 

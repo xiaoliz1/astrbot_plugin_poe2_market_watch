@@ -896,6 +896,7 @@ class MarketMonitorEngine:
                     query_id=query_id,
                     item_ids=item_ids,
                     sample_entries=sample_entries,
+                    total_count=total_count,
                 )
                 return query_id
 
@@ -1207,6 +1208,8 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            if all_current_ids is not None:
+                target.market_total = max(int(total_count or 0), len(all_current_ids))
             newly_sold = self._detect_disappearances_locked(
                 target=target,
                 all_current_ids=all_current_ids,
@@ -1266,6 +1269,8 @@ class MarketMonitorEngine:
             target.last_checked_at = now_iso
             target.last_error = None
             target.empty_streak = 0
+            if all_current_ids is not None:
+                target.market_total = max(int(total_count or 0), len(all_current_ids))
 
             normalized: list[dict[str, Any]] = []
             for entry in raw_entries:
@@ -1390,6 +1395,7 @@ class MarketMonitorEngine:
         query_id: str,
         item_ids: list[str],
         sample_entries: list[dict[str, Any]],
+        total_count: int = 0,
     ) -> None:
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
         max_mods = self._int_cfg("max_mods_per_item", 4, 0, 12)
@@ -1403,6 +1409,7 @@ class MarketMonitorEngine:
             target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            target.market_total = max(int(total_count or 0), len(item_ids))
             target.empty_streak = 0 if item_ids else 1
             normalized_samples = [
                 item
@@ -1462,6 +1469,8 @@ class MarketMonitorEngine:
                 target.last_query_id = query_id
             target.last_checked_at = now_iso
             target.last_error = None
+            if source_mode != "live":
+                target.market_total = max(int(total_count or 0), len(all_current_ids))
             if all_current_ids or raw_new_entries:
                 target.empty_streak = 0
             else:

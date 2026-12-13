@@ -172,9 +172,22 @@
     background: rgba(145, 70, 255, 0.34);
     color: #ede9fe;
   }
+  .ninja-link {
+    display: inline-flex; align-items: center; gap: 3px;
+    margin-left: 5px; padding: 1px 6px; border-radius: 5px;
+    background: rgba(92, 225, 230, 0.14);
+    border: 1px solid rgba(92, 225, 230, 0.45);
+    color: #7eeef2; font-size: 11px; font-weight: 600;
+    text-decoration: none; vertical-align: middle; white-space: nowrap;
+    transition: all 0.15s;
+  }
+  .ninja-link:hover {
+    background: rgba(92, 225, 230, 0.28);
+    color: #e0ffff;
+  }
   .seller-name-row {
-    display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
-    font-weight: 700; white-space: nowrap;
+    display: flex; align-items: center; gap: 3px; flex-wrap: wrap;
+    font-weight: 700;
   }
   .seller-acc-row {
     display: flex; align-items: center; gap: 6px;
@@ -552,11 +565,49 @@
       <button class="btn primary" onclick="copyAnalyticsReport()">📋 复制实盘选品报告</button>
     </div>
     <div class="sold-kpis">
-      <div class="sold-kpi"><div class="k">📦 样本当前在售</div><div class="v" id="anaKpiListed" style="color:var(--blue)">0 件</div></div>
+      <div class="sold-kpi"><div class="k">📦 市集总在售（全名单）</div><div class="v" id="anaKpiListed" style="color:var(--blue)">0 件</div></div>
+      <div class="sold-kpi"><div class="k" id="anaKpiHighLabel">💎 ≥1D 高价在售</div><div class="v" id="anaKpiHigh" style="color:var(--gold-bright)">0 件</div></div>
       <div class="sold-kpi"><div class="k">💰 样本疑似成交</div><div class="v" id="anaKpiSold">0 件</div></div>
-      <div class="sold-kpi"><div class="k">⚡ 2小时内极速秒卖</div><div class="v" id="anaKpiFast" style="color:var(--gold-bright)">0 件</div></div>
-      <div class="sold-kpi"><div class="k">📈 样本整体动销率</div><div class="v" id="anaKpiRate" style="color:var(--cyan)">0%</div></div>
+      <div class="sold-kpi"><div class="k">⚡ 2小时内极速秒卖</div><div class="v" id="anaKpiFast" style="color:var(--cyan)">0 件</div></div>
       <div class="sold-kpi"><div class="k">⏱ 平均售出耗时</div><div class="v" id="anaKpiDur" style="color:var(--text)">-</div></div>
+    </div>
+
+    <div class="section-card mine">
+      <div class="section-head">
+        <div class="section-title">
+          <span id="sellerRankTitle">💎 主播上架总件数 &amp; ≥1 神圣石高价货排行</span>
+        </div>
+        <div class="sort-chips">
+          <select id="anaPriceThresh" onchange="loadAnalytics()" style="padding:4px 9px;font-size:12px">
+            <option value="1" selected>高价线：≥ 1 神圣石</option>
+            <option value="2">高价线：≥ 2 神圣石</option>
+            <option value="5">高价线：≥ 5 神圣石</option>
+            <option value="10">高价线：≥ 10 神圣石</option>
+            <option value="20">高价线：≥ 20 神圣石</option>
+          </select>
+          <button class="sort-chip active" id="srank-high" onclick="setSellerRankMode('high')">💎 ≥门槛上架最多</button>
+          <button class="sort-chip" id="srank-total" onclick="setSellerRankMode('total')">📦 总上架最多</button>
+          <button class="sort-chip" id="srank-sold_high" onclick="setSellerRankMode('sold_high')">🔥 ≥门槛售出最多</button>
+          <button class="sort-chip" id="srank-sold" onclick="setSellerRankMode('sold')">💰 累计售出最多</button>
+          <button class="sort-chip active" id="srank-hidezero" onclick="toggleSellerHideZero()">隐藏 0 货号</button>
+          <button class="btn sm" onclick="copySellerRankingReport()">📋 复制排行</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:22%">主播 / 账号 / 分组</th>
+              <th style="width:14%">总上架 / 缓存数</th>
+              <th style="width:18%" id="sellerRankHighCol">≥1D 在售件数 &amp; 占比</th>
+              <th style="width:14%">疑似售出（含 ≥1D）</th>
+              <th style="width:12%">最高价 / 均价</th>
+              <th style="width:20%">主攻品类 &amp; 快捷查看</th>
+            </tr>
+          </thead>
+          <tbody id="anaSellersBody"></tbody>
+        </table>
+      </div>
     </div>
 
     <div class="panel" style="padding:14px 16px">
@@ -614,9 +665,11 @@
       <select id="targetGroupFilter" onchange="renderTargets()"><option value="">全部分组</option></select>
       <select id="targetSortMode" onchange="renderTargets()">
         <option value="default">↕ 排序：默认分组字母</option>
-        <option value="listing_desc">🔥 排序：最近出货优先</option>
+        <option value="ge1d_desc">💎 排序：≥1D 在售最多</option>
+        <option value="market_desc">📦 排序：市集总在售最多</option>
         <option value="sold_desc">💰 排序：疑似售出最多</option>
-        <option value="cache_desc">📦 排序：在售缓存最多</option>
+        <option value="listing_desc">🔥 排序：最近出货优先</option>
+        <option value="cache_desc">📋 排序：在售缓存最多</option>
         <option value="notified_desc">📨 排序：累计推送最多</option>
       </select>
       <select id="targetViewMode" onchange="renderTargets()">
@@ -632,6 +685,7 @@
         <button class="sort-chip" id="tchip-others" onclick="setTargetCategory('others')">👥 其他人添加 / 订阅 (0)</button>
         <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
         <button class="sort-chip active" id="sfchip-all" onclick="setTargetStockFilter('all')">全部状态</button>
+        <button class="sort-chip" id="sfchip-ge1d" onclick="setTargetStockFilter('ge1d')">💎 有 ≥1D 货 (0)</button>
         <button class="sort-chip" id="sfchip-stocked" onclick="setTargetStockFilter('stocked')">🔥 有在售货 (0)</button>
         <button class="sort-chip" id="sfchip-zero" onclick="setTargetStockFilter('zero')">🧊 0 货冷号 (0)</button>
         <button class="sort-chip" id="sfchip-paused" onclick="setTargetStockFilter('paused')">⏸ 已暂停 (0)</button>
@@ -993,6 +1047,8 @@ let stateSoldFastOnly = false;
 let stateSoldIncludeRelisted = false;
 let stateAnaCraftableOnly = true;
 let stateAnaRankMode = 'sold';
+let stateSellerRankMode = 'high';
+let stateSellerHideZero = true;
 let stateAnalyticsData = null;
 let stateSniperKeywords = [];
 let lastFilteredTargets = [];
@@ -1166,6 +1222,11 @@ function channelLinkHtml(url) {
   return `<a class="twitch-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 }
 
+function ninjaLinkHtml(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return '';
+  return `<a class="ninja-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="打开 poe.ninja 查看该主播全部角色与 BD">忍者BD ↗</a>`;
+}
+
 function renderItemCard(it, showSeller = true) {
   const rarity = it.rarity_zh || '物品';
   const sniperHits = Array.isArray(it.sniper_hits) ? it.sniper_hits : [];
@@ -1176,7 +1237,7 @@ function renderItemCard(it, showSeller = true) {
   const iconHtml = it.icon ? `<img src="${esc(it.icon)}" alt="" loading="lazy">` : `<span style="color:var(--muted);font-size:13px">${esc(rarity)}</span>`;
   const specTitle = it.specialty ? ` title="${esc(it.specialty)}"` : '';
   const sellerHtml = showSeller
-    ? `<span${specTitle}>👤 ${esc(it.display_seller || it.account || '')} ${it.group ? `<span class="pill" style="padding:1px 7px;font-size:11px">${esc(it.group)}</span>` : ''}${channelLinkHtml(it.twitch_url)}</span>`
+    ? `<span${specTitle}>👤 ${esc(it.display_seller || it.account || '')} ${it.group ? `<span class="pill" style="padding:1px 7px;font-size:11px">${esc(it.group)}</span>` : ''}${channelLinkHtml(it.twitch_url)}${ninjaLinkHtml(it.ninja_url)}</span>`
     : `<span>${esc(it.method || '市集上架')}</span>`;
   const itemUrl = it.item_trade_url || '';
   const shopUrl = it.trade_url || '';
@@ -1336,7 +1397,7 @@ function setTargetCategory(cat) {
 
 function setTargetStockFilter(mode) {
   stateTargetStockFilter = mode || 'all';
-  ['all', 'stocked', 'zero', 'paused', 'error'].forEach(k => {
+  ['all', 'ge1d', 'stocked', 'zero', 'paused', 'error'].forEach(k => {
     const el = document.getElementById('sfchip-' + k);
     if (el) el.classList.toggle('active', stateTargetStockFilter === k);
   });
@@ -1571,6 +1632,7 @@ function renderTargetRowHtml(t) {
     : '<div class="sub-tags"><span class="sub-tag">暂未被订阅</span></div>';
   const checkedAttr = selectedTargetKeys.has(t.key) ? 'checked' : '';
   const twitchHtml = channelLinkHtml(t.twitch_url);
+  const ninjaHtml = ninjaLinkHtml(t.ninja_url);
   const specialtyHtml = t.specialty
     ? `<div class="specialty-cell" title="${esc(t.specialty)}">${esc(t.specialty)}</div>`
     : '<div class="specialty-cell" style="color:var(--muted)">—</div>';
@@ -1578,7 +1640,7 @@ function renderTargetRowHtml(t) {
     <tr>
       <td class="col-chk"><input type="checkbox" class="chk" data-key="${esc(t.key)}" ${checkedAttr} onchange="toggleTargetSelect(this.dataset.key, this.checked)"></td>
       <td class="col-seller">
-        <div class="seller-name-row"><span>${esc(t.alias || t.account)}</span>${twitchHtml}</div>
+        <div class="seller-name-row"><span>${esc(t.alias || t.account)}</span>${twitchHtml}${ninjaHtml}</div>
         <div class="seller-acc-row"><span class="seller-acc-text" title="${esc(t.account)}">${esc(t.account)}</span>${t.trade_url ? `<a class="seller-trade-link" href="${esc(t.trade_url)}" target="_blank" rel="noopener noreferrer">市集↗</a>` : ''}</div>
         ${errHtml}
       </td>
@@ -1592,8 +1654,9 @@ function renderTargetRowHtml(t) {
       </td>
       <td class="col-thresh">${esc(thresh)}</td>
       <td class="col-cache">
-        <div>缓存 ${t.recent_count} / 已推 ${t.total_notified}</div>
-        ${Number(t.total_sold || 0) > 0 ? `<div style="font-size:11.5px;color:var(--green);font-weight:600;margin-top:2px">💰 售出 ${t.total_sold}${t.avg_sold_divine ? ` · 均 ${t.avg_sold_divine}D` : ''}</div>` : ''}
+        <div>${Number(t.market_total || 0) > Number(t.recent_count || 0) ? `总挂 <strong>${t.market_total}</strong> · 缓存 ${t.recent_count}` : `在售 ${t.recent_count}`} / 推 ${t.total_notified}</div>
+        ${Number(t.listed_ge_1d || 0) > 0 ? `<div style="font-size:11.5px;color:var(--gold-bright);font-weight:700;margin-top:2px">💎 ≥1D 在售：${t.listed_ge_1d} 件${t.max_listed_divine ? ` · 顶 ${t.max_listed_divine}D` : ''}</div>` : ''}
+        ${Number(t.total_sold || 0) > 0 ? `<div style="font-size:11.5px;color:var(--green);font-weight:600;margin-top:2px">💰 售出 ${t.total_sold}${Number(t.sold_ge_1d || 0) > 0 ? ` (≥1D:${t.sold_ge_1d})` : ''}${t.avg_sold_divine ? ` · 均 ${t.avg_sold_divine}D` : ''}</div>` : ''}
         <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(fmtTime(t.last_checked_at))}</div>
       </td>
       <td class="col-ops">
@@ -1609,7 +1672,19 @@ function renderTargetRowHtml(t) {
 
 function sortTargetRows(list, mode) {
   const arr = list.slice();
-  if (mode === 'listing_desc') {
+  if (mode === 'ge1d_desc') {
+    arr.sort((a, b) => {
+      const diff = Number(b.listed_ge_1d || 0) - Number(a.listed_ge_1d || 0);
+      if (diff !== 0) return diff;
+      return Number(b.market_total || b.recent_count || 0) - Number(a.market_total || a.recent_count || 0);
+    });
+  } else if (mode === 'market_desc') {
+    arr.sort((a, b) => {
+      const diff = Number(b.market_total || b.recent_count || 0) - Number(a.market_total || a.recent_count || 0);
+      if (diff !== 0) return diff;
+      return Number(b.listed_ge_1d || 0) - Number(a.listed_ge_1d || 0);
+    });
+  } else if (mode === 'listing_desc') {
     arr.sort((a, b) => {
       const ta = String(a.last_listing_at || '');
       const tb = String(b.last_listing_at || '');
@@ -1646,6 +1721,7 @@ function renderTargets() {
 
   const mineTotal = stateTargets.filter(t => t.owner_is_admin || t.my_subscribed).length;
   const othersTotal = stateTargets.filter(t => !t.owner_is_admin || t.other_subscribed).length;
+  const ge1dTotal = stateTargets.filter(t => Number(t.listed_ge_1d || 0) > 0).length;
   const stockedTotal = stateTargets.filter(t => Number(t.recent_count || 0) > 0).length;
   const zeroTotal = stateTargets.filter(t => t.enabled && Number(t.recent_count || 0) === 0).length;
   const pausedTotal = stateTargets.filter(t => !t.enabled).length;
@@ -1657,10 +1733,12 @@ function renderTargets() {
   if (allChip) allChip.textContent = `📋 全部名单 (${stateTargets.length})`;
   if (mineChip) mineChip.textContent = `⭐ 我的 / 管理员 (${mineTotal})`;
   if (othersChip) othersChip.textContent = `👥 其他人添加 / 订阅 (${othersTotal})`;
+  const sfGe1d = document.getElementById('sfchip-ge1d');
   const sfStocked = document.getElementById('sfchip-stocked');
   const sfZero = document.getElementById('sfchip-zero');
   const sfPaused = document.getElementById('sfchip-paused');
   const sfErr = document.getElementById('sfchip-error');
+  if (sfGe1d) sfGe1d.textContent = `💎 有 ≥1D 货 (${ge1dTotal})`;
   if (sfStocked) sfStocked.textContent = `🔥 有在售货 (${stockedTotal})`;
   if (sfZero) sfZero.textContent = `🧊 0 货冷号 (${zeroTotal})`;
   if (sfPaused) sfPaused.textContent = `⏸ 已暂停 (${pausedTotal})`;
@@ -1669,6 +1747,7 @@ function renderTargets() {
   const filteredRows = stateTargets.filter(t => {
     if (stateTargetCategory === 'mine' && !(t.owner_is_admin || t.my_subscribed)) return false;
     if (stateTargetCategory === 'others' && !(!t.owner_is_admin || t.other_subscribed)) return false;
+    if (stateTargetStockFilter === 'ge1d' && Number(t.listed_ge_1d || 0) <= 0) return false;
     if (stateTargetStockFilter === 'stocked' && Number(t.recent_count || 0) <= 0) return false;
     if (stateTargetStockFilter === 'zero' && !(t.enabled && Number(t.recent_count || 0) === 0)) return false;
     if (stateTargetStockFilter === 'paused' && t.enabled) return false;
@@ -2002,18 +2081,139 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + tabName));
 }
 
-function drillToSold(queryText, accountKey = '') {
+function drillToSold(queryText, accountKey = '', minDiv = '') {
   if (document.getElementById('soldSearch')) document.getElementById('soldSearch').value = queryText || '';
   if (document.getElementById('soldAccount')) document.getElementById('soldAccount').value = accountKey || '';
+  if (document.getElementById('soldMinDiv')) document.getElementById('soldMinDiv').value = minDiv ? String(minDiv) : '';
   switchTab('sold');
   loadSold();
 }
 
-function drillToFeed(queryText, accountKey = '') {
+function drillToFeed(queryText, accountKey = '', minDiv = '') {
   if (document.getElementById('feedSearch')) document.getElementById('feedSearch').value = queryText || '';
   if (document.getElementById('feedAccount')) document.getElementById('feedAccount').value = accountKey || '';
+  if (document.getElementById('feedMinDiv')) document.getElementById('feedMinDiv').value = minDiv ? String(minDiv) : '';
+  if (document.getElementById('feedStatus')) document.getElementById('feedStatus').value = 'active';
   switchTab('feed');
   loadFeed();
+}
+
+function setSellerRankMode(mode) {
+  stateSellerRankMode = mode || 'high';
+  ['high', 'total', 'sold_high', 'sold'].forEach(k => {
+    const el = document.getElementById('srank-' + k);
+    if (el) el.classList.toggle('active', stateSellerRankMode === k);
+  });
+  renderSellerRankings();
+}
+
+function toggleSellerHideZero() {
+  stateSellerHideZero = !stateSellerHideZero;
+  const el = document.getElementById('srank-hidezero');
+  if (el) el.classList.toggle('active', stateSellerHideZero);
+  renderSellerRankings();
+}
+
+async function copySellerRankingReport() {
+  const txt = stateAnalyticsData && stateAnalyticsData.seller_ranking_text ? stateAnalyticsData.seller_ranking_text : '';
+  if (!txt) return showToast('暂无可复制的主播高价排行');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast('已复制主播上架与高价货排行到剪贴板');
+  } catch (_) {
+    showToast('复制受限，可在 QQ 发送 /市集排行 查看');
+  }
+}
+
+function renderSellerRankings() {
+  const d = stateAnalyticsData;
+  const tbody = document.getElementById('anaSellersBody');
+  if (!tbody) return;
+  const thresh = (d && d.summary && d.summary.price_threshold_divine) ? d.summary.price_threshold_divine : 1;
+  const tLbl = `${thresh}D`;
+  const titleEl = document.getElementById('sellerRankTitle');
+  if (titleEl) titleEl.textContent = `💎 主播上架总件数 & ≥${thresh} 神圣石高价货排行`;
+  const colEl = document.getElementById('sellerRankHighCol');
+  if (colEl) colEl.textContent = `≥${tLbl} 在售件数 & 占比`;
+
+  if (!d || !Array.isArray(d.seller_rankings)) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">正在统计主播上架与高价货数据…</td></tr>';
+    return;
+  }
+  let rows = d.seller_rankings.slice();
+  if (stateSellerHideZero) {
+    rows = rows.filter(r => Number(r.market_total || 0) > 0 || Number(r.cached_listed || 0) > 0 || Number(r.sold_total || 0) > 0);
+  }
+  rows.sort((a, b) => {
+    if (stateSellerRankMode === 'total') {
+      const d1 = Number(b.market_total || 0) - Number(a.market_total || 0);
+      return d1 !== 0 ? d1 : (Number(b.listed_high_count || 0) - Number(a.listed_high_count || 0));
+    }
+    if (stateSellerRankMode === 'sold_high') {
+      const d1 = Number(b.sold_high_count || 0) - Number(a.sold_high_count || 0);
+      return d1 !== 0 ? d1 : (Number(b.sold_total || 0) - Number(a.sold_total || 0));
+    }
+    if (stateSellerRankMode === 'sold') {
+      const d1 = Number(b.sold_total || 0) - Number(a.sold_total || 0);
+      return d1 !== 0 ? d1 : (Number(b.sold_high_count || 0) - Number(a.sold_high_count || 0));
+    }
+    const d1 = Number(b.listed_high_count || 0) - Number(a.listed_high_count || 0);
+    if (d1 !== 0) return d1;
+    return Number(b.market_total || 0) - Number(a.market_total || 0);
+  });
+
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无符合条件的主播在售数据。</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.map((r, idx) => {
+    const mkt = Number(r.market_total || 0);
+    const cached = Number(r.cached_listed || 0);
+    const hi = Number(r.listed_high_count || 0);
+    const pct = Number(r.listed_high_pct || 0);
+    const mktLine = mkt > cached
+      ? `<div>市集总挂 <strong style="color:var(--blue)">${mkt}</strong> 件</div><div style="font-size:11.5px;color:var(--muted)">已拉缓存 ${cached} 件</div>`
+      : `<div>当前上架 <strong style="color:var(--blue)">${cached}</strong> 件</div>`;
+    const hiLine = hi > 0
+      ? `<div><span class="pill gold" style="padding:1px 8px">💎 ${hi} 件 ≥${tLbl}</span> <span style="font-size:12px;color:var(--muted)">(${pct}%)</span></div>
+         <div class="cat-bar-bg" style="margin-top:5px"><div class="cat-bar-fill" style="width:${Math.min(100, Math.max(5, pct))}%"></div></div>`
+      : `<span style="color:var(--muted)">0 件 ≥${tLbl}</span>`;
+    const soldLine = Number(r.sold_total || 0) > 0
+      ? `<div style="color:var(--green);font-weight:700">售 ${r.sold_total} 件</div><div style="font-size:11.5px;color:var(--gold-bright)">≥${tLbl} 售出：${r.sold_high_count || 0} 件</div>`
+      : '<span style="color:var(--muted)">暂无成交</span>';
+    const priceLine = r.max_listed_divine
+      ? `<div style="color:var(--gold-bright);font-weight:700">最高 ${esc(r.max_listed_divine)}D</div><div style="font-size:11.5px;color:var(--muted)">在售均 ${esc(r.avg_listed_divine ?? '-')}D</div>`
+      : '<span style="color:var(--muted)">-</span>';
+    const catsTxt = (r.top_cats || []).join('、') || '-';
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:700;color:var(--text)">${idx + 1}. ${esc(r.alias)}${channelLinkHtml(r.twitch_url)}${ninjaLinkHtml(r.ninja_url)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(r.account)} · <span class="pill" style="padding:0 6px;font-size:11px">${esc(r.group)}</span></div>
+        </td>
+        <td>${mktLine}</td>
+        <td>${hiLine}</td>
+        <td>${soldLine}</td>
+        <td>${priceLine}</td>
+        <td>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:5px">${esc(catsTxt)}</div>
+          <div class="actions">
+            ${hi > 0 ? `<button class="btn sm primary" data-ak="${esc(r.key)}" data-th="${esc(thresh)}" onclick="drillToFeed('', this.dataset.ak, this.dataset.th)">看 ≥${tLbl} 货</button>` : (cached > 0 ? `<button class="btn sm" data-ak="${esc(r.key)}" onclick="drillToFeed('', this.dataset.ak)">看全部</button>` : '')}
+            ${Number(r.sold_total || 0) > 0 ? `<button class="btn sm" data-ak="${esc(r.key)}" onclick="drillToSold('', this.dataset.ak)">看成交</button>` : ''}
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
 }
 
 let _anaDebounceTimer = null;
@@ -2122,8 +2322,10 @@ async function loadAnalytics() {
   const params = {};
   const g = document.getElementById('anaGroup') ? document.getElementById('anaGroup').value : '';
   const minDiv = document.getElementById('anaMinDiv') ? document.getElementById('anaMinDiv').value.trim() : '';
+  const pThresh = document.getElementById('anaPriceThresh') ? document.getElementById('anaPriceThresh').value : '1';
   if (g) params.group = g;
   if (minDiv && Number(minDiv) > 0) params.min_divine = minDiv;
+  if (pThresh) params.price_threshold = pThresh;
   params.craftable_only = stateAnaCraftableOnly ? '1' : '0';
 
   const d = await apiGet('analytics', params);
@@ -2131,11 +2333,15 @@ async function loadAnalytics() {
   const s = (d && d.summary) ? d.summary : {};
 
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  setTxt('anaKpiListed', `${s.total_listed || 0} 件`);
+  const tDisp = s.price_threshold_divine || Number(pThresh) || 1;
+  setTxt('anaKpiListed', `${s.total_market_listings || s.total_listed || 0} 件`);
+  setTxt('anaKpiHighLabel', `💎 ≥${tDisp}D 高价在售（缓存）`);
+  setTxt('anaKpiHigh', `${s.total_listed_high || 0} 件`);
   setTxt('anaKpiSold', `${s.total_sold || 0} 件`);
   setTxt('anaKpiFast', `${s.total_fast_sold || 0} 件`);
-  setTxt('anaKpiRate', `${s.sell_through_pct || 0}%`);
   setTxt('anaKpiDur', s.avg_duration_text || '-');
+
+  renderSellerRankings();
 
   const catEl = document.getElementById('anaCategories');
   const cats = (d && d.categories) ? d.categories : [];

@@ -370,6 +370,10 @@ class MarketWatchWebServer:
             min_divine = float(request.query.get("min_divine", "0") or 0)
         except ValueError:
             min_divine = 0.0
+        try:
+            price_threshold = float(request.query.get("price_threshold", "1") or 1)
+        except ValueError:
+            price_threshold = 1.0
         craftable_raw = str(request.query.get("craftable_only", "1") or "1").strip().casefold()
         craftable_only = craftable_raw not in {"0", "false", "no", "off"}
         return self._ok(
@@ -377,6 +381,7 @@ class MarketWatchWebServer:
                 group=request.query.get("group", ""),
                 craftable_only=craftable_only,
                 min_divine=min_divine,
+                price_threshold=price_threshold,
                 top_n=top_n,
             )
         )

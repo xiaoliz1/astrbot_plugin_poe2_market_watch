@@ -15,7 +15,12 @@ from astrbot.api.message_components import Image, Plain
 from astrbot.api.star import Context, Star, register
 
 from .admin_api import MarketAdminService, register_astrbot_web_apis
-from .analytics import build_market_analytics, format_analytics_text_report
+from .analytics import (
+    build_market_analytics,
+    build_seller_volume_ranking,
+    format_analytics_text_report,
+    format_seller_ranking_text,
+)
 from .card_renderer import ensure_cjk_font_available, render_market_card_png
 from .formatter import (
     format_recent_listings,
@@ -63,7 +68,7 @@ KV_SNIPER_KEYWORDS_KEY = "market_watch_sniper_keywords"
     "astrbot_plugin_poe2_market_watch",
     "xiaoliz1",
     "PoE2 主播市集监控",
-    "1.13.0",
+    "1.13.1",
 )
 class Poe2MarketWatchPlugin(Star):
     """Monitor many PoE2 sellers' new market listings and push QQ notifications."""
@@ -1535,4 +1540,40 @@ class Poe2MarketWatchPlugin(Star):
             return
         yield event.plain_result(
             format_analytics_text_report(data, league=self._engine.current_league)
+        )
+
+    @filter.command("市集排行")
+    async def cmd_seller_ranking(self, event: AstrMessageEvent, arg: str = ""):
+        """查看每个监控主播总上架件数与 ≥1神圣石（或自定义门槛如 5d）的高价件数排行。"""
+        await self._ensure_state_loaded()
+        raw_arg = str(arg or "").strip()
+        thresh_div = 1.0
+        group_filter = ""
+        if raw_arg:
+            parsed = parse_price_threshold(raw_arg)
+            if parsed is not None and parsed[1] == "divine" and parsed[0] > 0:
+                thresh_div = parsed[0]
+            else:
+                try:
+                    val = float(raw_arg)
+                    if val > 0:
+                        thresh_div = val
+                except ValueError:
+                    group_filter = raw_arg
+        async with self._state_lock:
+            targets = [copy.deepcopy(t) for t in self._targets.values()]
+        rows = build_seller_volume_ranking(
+            targets,
+            rates=self._engine.current_rates,
+            group=group_filter,
+            price_threshold_divine=thresh_div,
+            craftable_only=False,
+        )
+        yield event.plain_result(
+            format_seller_ranking_text(
+                rows,
+                threshold_div=thresh_div,
+                league=self._engine.current_league,
+                limit=25,
+            )
         )

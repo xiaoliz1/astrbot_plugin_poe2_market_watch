@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 _TWITCH_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{2,40}$")
 
@@ -24,6 +24,21 @@ def normalize_twitch_url(raw: object) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return ""
     return text[:200]
+
+
+def build_poeninja_profile_url(account: str, *, region: str = "international") -> str:
+    """Build a direct poe.ninja PoE2 profile/builds URL from ``Account#1234``."""
+    if str(region or "international").strip().casefold() == "cn":
+        return ""
+    raw = str(account or "").strip()
+    if "#" not in raw:
+        return ""
+    name, disc = raw.rsplit("#", 1)
+    name = name.strip()
+    disc = disc.strip()
+    if not name or not disc:
+        return ""
+    return f"https://poe.ninja/poe2/profile/{quote(name, safe='')}-{quote(disc, safe='')}"
 
 
 # Canonical key: lowercase PoE2 account name (`account#1234`) -> (twitch_url, specialty)

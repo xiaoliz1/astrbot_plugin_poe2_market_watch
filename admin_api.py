@@ -6,7 +6,12 @@ import copy
 import logging
 from typing import Any
 
-from .analytics import build_market_analytics, format_analytics_text_report
+from .analytics import (
+    build_market_analytics,
+    format_analytics_text_report,
+    format_seller_ranking_text,
+    listing_meets_divine_threshold,
+)
 from .localization import canonical_currency, parse_price_threshold
 from .models import (
     DEFAULT_GROUP,
@@ -26,7 +31,11 @@ from .poe2_client import (
     region_label,
     server_http_base,
 )
-from .streamer_profiles import lookup_streamer_profile, normalize_twitch_url
+from .streamer_profiles import (
+    build_poeninja_profile_url,
+    lookup_streamer_profile,
+    normalize_twitch_url,
+)
 
 LOGGER = logging.getLogger("astrbot_plugin_poe2_market_watch.admin_api")
 
@@ -118,6 +127,27 @@ class MarketAdminService:
             if isinstance(x.get("duration_seconds"), int)
             and x["duration_seconds"] <= 7200
         )
+        listed_ge_1d = sum(
+            1
+            for x in target.recent_listings
+            if isinstance(x, dict) and listing_meets_divine_threshold(x, 1.0, rates)
+        )
+        listed_ge_5d = sum(
+            1
+            for x in target.recent_listings
+            if isinstance(x, dict) and listing_meets_divine_threshold(x, 5.0, rates)
+        )
+        sold_ge_1d = sum(
+            1 for x in sold_only if listing_meets_divine_threshold(x, 1.0, rates)
+        )
+        listed_divs = [
+            d
+            for x in target.recent_listings
+            if isinstance(x, dict)
+            and (d := self._listing_divine_value(x, rates)) is not None
+            and d < 999999
+        ]
+        market_total = max(int(target.market_total or 0), len(target.recent_listings))
         return {
             "key": target.key,
             "account": target.account,
@@ -125,6 +155,7 @@ class MarketAdminService:
             "display_name": target.display_name,
             "group": target.group,
             "twitch_url": effective_twitch,
+            "ninja_url": build_poeninja_profile_url(target.account, region=region),
             "specialty": effective_specialty,
             "custom_twitch_url": target.twitch_url,
             "custom_specialty": target.specialty,
@@ -144,7 +175,12 @@ class MarketAdminService:
             "baseline_ready": target.baseline_ready,
             "seen_count": len(target.seen_ids),
             "recent_count": len(target.recent_listings),
+            "market_total": market_total,
+            "listed_ge_1d": listed_ge_1d,
+            "listed_ge_5d": listed_ge_5d,
+            "max_listed_divine": round(max(listed_divs), 2) if listed_divs else None,
             "sold_count": len(sold_only),
+            "sold_ge_1d": sold_ge_1d,
             "total_sold": int(target.total_sold or 0),
             "avg_sold_divine": round(sum(sold_divs) / len(sold_divs), 2) if sold_divs else None,
             "fast_sold_count": fast_sold_count,
@@ -667,6 +703,9 @@ class MarketAdminService:
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
                     enriched["twitch_url"] = eff_twitch
+                    enriched["ninja_url"] = build_poeninja_profile_url(
+                        target.account, region=default_region
+                    )
                     enriched["specialty"] = eff_specialty
                     if enriched.get("divine_value") is None and div_val is not None:
                         enriched["divine_value"] = round(div_val, 4)
@@ -826,6 +865,9 @@ class MarketAdminService:
                     enriched["display_seller"] = target.display_name
                     enriched["group"] = target.group
                     enriched["twitch_url"] = eff_twitch
+                    enriched["ninja_url"] = build_poeninja_profile_url(
+                        target.account, region=default_region
+                    )
                     enriched["specialty"] = eff_specialty
                     enriched["sniper_hits"] = match_sniper_keywords(enriched, sniper_keywords)
                     if enriched.get("divine_value") is None and div_val is not None:
@@ -906,12 +948,14 @@ class MarketAdminService:
         group: str = "",
         craftable_only: bool = True,
         min_divine: float = 0.0,
+        price_threshold: float = 1.0,
         top_n: int = 20,
     ) -> dict[str, Any]:
         """Aggregate monitored sellers' active & sold listings into crafting selection insights."""
         await self.plugin._ensure_state_loaded()
         rates = self.plugin._engine.current_rates
         league = self.plugin._engine.current_league
+        thresh = max(0.1, float(price_threshold or 1.0))
         async with self.plugin._state_lock:
             targets = list(self.plugin._targets.values())
             data = build_market_analytics(
@@ -920,10 +964,14 @@ class MarketAdminService:
                 group=group,
                 craftable_only=craftable_only,
                 min_divine=min_divine,
+                price_threshold_divine=thresh,
                 top_n=top_n,
             )
         data["league"] = league
         data["text_report"] = format_analytics_text_report(data, league=league)
+        data["seller_ranking_text"] = format_seller_ranking_text(
+            data.get("seller_rankings") or [], threshold_div=thresh, league=league
+        )
         return data
 
     async def lookup_account(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1499,6 +1547,10 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                 min_divine = float(q.get("min_divine", "0") or 0)
             except ValueError:
                 min_divine = 0.0
+            try:
+                price_threshold = float(q.get("price_threshold", "1") or 1)
+            except ValueError:
+                price_threshold = 1.0
             craftable_raw = str(q.get("craftable_only", "1") or "1").strip().casefold()
             craftable_only = craftable_raw not in {"0", "false", "no", "off"}
             return _ok(
@@ -1506,6 +1558,7 @@ def register_astrbot_web_apis(context: Any, service: MarketAdminService) -> int:
                     group=str(q.get("group", "") or ""),
                     craftable_only=craftable_only,
                     min_divine=min_divine,
+                    price_threshold=price_threshold,
                     top_n=top_n,
                 )
             )
