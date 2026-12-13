@@ -19,7 +19,12 @@ from astrbot_plugin_poe2_market_watch.models import (
     format_duration_zh,
 )
 from astrbot_plugin_poe2_market_watch.monitor import MarketMonitorEngine
-from astrbot_plugin_poe2_market_watch.poe2_client import LeagueContext
+from astrbot_plugin_poe2_market_watch.poe2_client import (
+    LeagueContext,
+    Poe2TradeClient,
+    TradeApiError,
+)
+from astrbot_plugin_poe2_market_watch.rate_limiter import TradeRateLimiter
 
 
 def _make_item(
@@ -284,6 +289,68 @@ class SoldTrackingTests(unittest.TestCase):
             targets_serialized = await svc.list_targets()
             self.assertEqual(targets_serialized[0]["total_sold"], 2)
             self.assertEqual(targets_serialized[0]["avg_sold_divine"], 20.0)
+
+        asyncio.run(_run())
+
+    def test_search_retries_on_transient_tls_reset_and_hints_on_persistent_failure(self):
+        import json
+
+        class FakeResp:
+            status = 200
+            headers = {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def text(self):
+                return json.dumps({"id": "q_ok", "result": ["item1"], "total": 1})
+
+        class FlakySession:
+            def __init__(self, fail_times: int) -> None:
+                self.fail_times = fail_times
+                self.calls = 0
+                self.closed = False
+
+            def post(self, *_a, **_kw):
+                self.calls += 1
+                if self.calls <= self.fail_times:
+                    raise ConnectionResetError(
+                        "Cannot connect to host www.pathofexile.com:443 ssl:default [Connection reset by peer]"
+                    )
+                return FakeResp()
+
+            async def close(self):
+                self.closed = True
+
+        async def _run():
+            # 1. Fails once with Connection reset by peer, then succeeds on retry!
+            client = Poe2TradeClient(rate_limiter=TradeRateLimiter(), region="international")
+            flaky = FlakySession(fail_times=1)
+            client._ensure_session = AsyncMock(return_value=flaky)  # type: ignore[method-assign]
+            client._reset_session = AsyncMock()  # type: ignore[method-assign]
+
+            orig_sleep = asyncio.sleep
+            asyncio.sleep = AsyncMock()  # type: ignore[assignment]
+            try:
+                qid, ids, total = await client.search_account_listings("Conquerors of Wraeclast", "Belton#3929")
+                self.assertEqual(qid, "q_ok")
+                self.assertEqual(ids, ["item1"])
+                self.assertEqual(total, 1)
+                self.assertEqual(flaky.calls, 2)
+                self.assertEqual(client._reset_session.await_count, 1)
+
+                # 2. Fails all 3 attempts -> raises clear actionable Chinese hint about proxy_url!
+                always_fail = FlakySession(fail_times=5)
+                client._ensure_session = AsyncMock(return_value=always_fail)  # type: ignore[method-assign]
+                with self.assertRaises(TradeApiError) as ctx_err:
+                    await client.search_account_listings("Conquerors of Wraeclast", "Belton#3929")
+                self.assertIn("proxy_url", str(ctx_err.exception))
+                self.assertEqual(always_fail.calls, 3)
+            finally:
+                asyncio.sleep = orig_sleep  # type: ignore[assignment]
 
         asyncio.run(_run())
 

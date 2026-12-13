@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
@@ -139,6 +140,54 @@ def _extract_error_message(payload: Any, fallback: str) -> str:
     return fallback
 
 
+def _is_transient_network_error(exc: Exception) -> bool:
+    """Return True for transient TCP/TLS/keep-alive errors worth retrying with a fresh session."""
+    if isinstance(exc, (OSError, asyncio.TimeoutError)):
+        return True
+    name = type(exc).__name__.lower()
+    if any(
+        tok in name
+        for tok in (
+            "clientconnector",
+            "serverdisconnected",
+            "clientoserror",
+            "clientconnection",
+            "timeout",
+            "ssl",
+        )
+    ):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in (
+            "connection reset",
+            "cannot connect to host",
+            "server disconnected",
+            "session is closed",
+            "broken pipe",
+            "eof occurred",
+            "timed out",
+            "ssl:",
+        )
+    )
+
+
+def _format_network_error_hint(prefix: str, exc: Exception, has_proxy: bool) -> str:
+    raw = str(exc).replace("\n", " ")[:180]
+    low = raw.lower()
+    if "only http proxies are supported" in low or "socks" in low:
+        return f"{prefix}：aiohttp 仅原生支持 http:// 代理，请将 proxy_url 改为 Clash/代理的 HTTP 端口（如 http://127.0.0.1:7890）"
+    if "connection reset" in low or "cannot connect to host" in low or "ssl:" in low:
+        tip = (
+            "当前代理节点 TLS 握手被重置，请切换稳定节点或检查 proxy_url 连通性"
+            if has_proxy
+            else "直连官网 TLS 被重置/受阻，请在插件设置填写 HTTP 代理 proxy_url（如 http://127.0.0.1:7890）或检查路由代理"
+        )
+        return f"{prefix}（{tip}）：{raw}"
+    return f"{prefix}：{raw}"
+
+
 class Poe2TradeClient:
     """Rate-limited async client for PoE2 Trade2 Search, Fetch, and Live WS."""
 
@@ -173,7 +222,18 @@ class Poe2TradeClient:
         region: str | None = None,
     ) -> None:
         self._user_agent = user_agent.strip() or "AstrBotPoE2MarketWatch/1.4.0"
-        self._proxy_url = proxy_url.strip()
+        new_proxy = proxy_url.strip()
+        if new_proxy != self._proxy_url:
+            self._proxy_url = new_proxy
+            # Recreate HTTP session so trust_env / connector changes take effect immediately.
+            old_session = self._session
+            self._session = None
+            self._session_loop = None
+            if old_session is not None and not old_session.closed:
+                try:
+                    asyncio.create_task(old_session.close())
+                except RuntimeError:
+                    pass
         if region is not None:
             new_region = normalize_region(region)
             if new_region != self._region:
@@ -181,6 +241,16 @@ class Poe2TradeClient:
                 self._league_cache = None
                 self._league_cache_expires = 0.0
                 self.last_league_error = None
+
+    async def _reset_session(self) -> None:
+        old = self._session
+        self._session = None
+        self._session_loop = None
+        if old is not None and not old.closed:
+            try:
+                await old.close()
+            except Exception:
+                pass
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         loop = asyncio.get_running_loop()
@@ -190,7 +260,26 @@ class Poe2TradeClient:
             or self._session_loop is not loop
         ):
             timeout = aiohttp.ClientTimeout(total=30)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            connector_cls = getattr(aiohttp, "TCPConnector", None)
+            kwargs: dict[str, Any] = {"timeout": timeout}
+            if connector_cls is not None:
+                # Force IPv4 unless an explicit IPv6 proxy literal is configured:
+                # prevents broken Docker/OpenWrt/Clash IPv6 routes from causing `ssl:default [None]`.
+                use_ipv4 = not (self._proxy_url and "[" in self._proxy_url)
+                try:
+                    kwargs["connector"] = connector_cls(
+                        family=socket.AF_INET if use_ipv4 else 0,
+                        ttl_dns_cache=300,
+                        enable_cleanup_closed=True,
+                    )
+                except TypeError:
+                    pass
+            # Honor Docker/OS HTTP_PROXY & HTTPS_PROXY automatically when plugin proxy_url is empty.
+            kwargs["trust_env"] = not bool(self._proxy_url)
+            try:
+                self._session = aiohttp.ClientSession(**kwargs)
+            except TypeError:
+                self._session = aiohttp.ClientSession(timeout=timeout)
             self._session_loop = loop
         return self._session
 
@@ -562,7 +651,8 @@ class Poe2TradeClient:
         headers["Content-Type"] = "application/json"
 
         data: Any = {}
-        for attempt in range(2):
+        max_net_attempts = 3
+        for attempt in range(max_net_attempts):
             session = await self._ensure_session()
             try:
                 async with session.post(
@@ -609,14 +699,16 @@ class Poe2TradeClient:
                 raise
             except TradeApiError:
                 raise
-            except RuntimeError as exc:
-                if attempt == 0 and "session is closed" in str(exc).lower():
-                    self._session = None
-                    self._session_loop = None
-                    continue
-                raise TradeApiError(f"连接市集搜索接口失败：{str(exc)[:180]}") from exc
             except Exception as exc:
-                raise TradeApiError(f"连接市集搜索接口失败：{str(exc)[:180]}") from exc
+                if attempt + 1 < max_net_attempts and _is_transient_network_error(exc):
+                    await self._reset_session()
+                    await asyncio.sleep(1.2 * (attempt + 1))
+                    continue
+                raise TradeApiError(
+                    _format_network_error_hint(
+                        "连接市集搜索接口失败", exc, bool(self._proxy_url)
+                    )
+                ) from exc
 
         if not isinstance(data, dict) or not isinstance(data.get("result"), list):
             raise TradeApiError(
@@ -651,7 +743,8 @@ class Poe2TradeClient:
             await self.rate_limiter.acquire("fetch")
             headers = self._base_headers(session_id=session_id)
             data: Any = {}
-            for attempt in range(2):
+            max_net_attempts = 3
+            for attempt in range(max_net_attempts):
                 session = await self._ensure_session()
                 try:
                     async with session.get(
@@ -703,14 +796,16 @@ class Poe2TradeClient:
                     raise
                 except TradeApiError:
                     raise
-                except RuntimeError as exc:
-                    if attempt == 0 and "session is closed" in str(exc).lower():
-                        self._session = None
-                        self._session_loop = None
-                        continue
-                    raise TradeApiError(f"拉取物品详情连接失败：{str(exc)[:180]}") from exc
                 except Exception as exc:
-                    raise TradeApiError(f"拉取物品详情连接失败：{str(exc)[:180]}") from exc
+                    if attempt + 1 < max_net_attempts and _is_transient_network_error(exc):
+                        await self._reset_session()
+                        await asyncio.sleep(1.2 * (attempt + 1))
+                        continue
+                    raise TradeApiError(
+                        _format_network_error_hint(
+                            "拉取物品详情连接失败", exc, bool(self._proxy_url)
+                        )
+                    ) from exc
 
             entries = data.get("result") if isinstance(data, dict) else None
             if isinstance(entries, list):
